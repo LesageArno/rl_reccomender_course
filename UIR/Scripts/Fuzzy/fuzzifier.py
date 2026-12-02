@@ -1,11 +1,16 @@
+# Type hinting
 from typing import Any, Literal
+from collections import defaultdict
+from collections.abc import Callable
 
+# Custom
 import taxonomy_explorer as te
+
+# Data Handling
 import json
 import pandas as pd
 import numpy as np
-from collections import defaultdict
-from collections.abc import Callable
+from copy import deepcopy
 
 # Profiling
 import time
@@ -14,6 +19,28 @@ UNKNOWN_DEFAULT = {
     "data/courses.json": 0.6666666666666667,
     "data/jobs.json": 1,
     "data/resumes.json": 0.3333333333333333,
+}
+
+RMSE_BASED_UNKNOWN_FUZZY2_DEFAULT = {
+    "data/courses.json": 0.6666666666666667,
+    "data/jobs.json": 1,
+    "data/resumes.json": 0.3333333333333333,
+    "confidence":{
+        # Provider
+        "left_provider_confidence":{
+            "data/courses.json":0.26452629454766374, 
+            "data/resumes.json":0.5209828210338454
+        },
+        "right_provider_confidence":{
+            "data/courses.json":0.26452629454766374,
+            "data/resumes.json":0.5209828210338454
+        },
+        # Require (Warning, contrary to the rest, here, it is the dispersion)
+        "required_confidence":{
+            "data/courses.json":0.3087435922445666,
+            "data/jobs.json":0 #0.21087391818511872 # We do not update jobs for safety
+        }
+    }
 }
 
 FuzzificationMethod = Literal["linear","weighted","log2","weightedLog2","associationRules"]
@@ -268,7 +295,7 @@ class NeighbourResumeFuzzifier(SimpleFuzzifier):
         # Return the skills
         return sorted(skills, key=lambda x: x[0])
     
-    def getARDictAlpha(self, unknownSet:set[tuple[int,None]], knownSet:set[tuple[int,float]], frequencyThreshold:int = 10):
+    def getARDictAlpha(self, unknownSet:set[tuple[int,None]], knownSet:set[tuple[int,float]], frequencyThreshold:int = 10) -> list[list[int, float]]:
         """Function to guess the real expertise level of unknown levels. It is computed based on the association rules retrieved by the `self.loadAssociationRuleDict`.
         In opposition to the other methods, this method might leave unknown if no associations rules were inferred for the unknown values. 
 
@@ -465,7 +492,7 @@ class NeighbourResumeFuzzifier(SimpleFuzzifier):
         # Return the training set and the test set
         return training_set, test_set     
 
-class simpleFuzzyIIFuzzifier():
+class SimpleFuzzyIIFuzzifier():
     def __init__(self, levels:dict[str, float], unknownDefaults:dict[str,Any]|None):
         """A second order fuzzifier that transform Crisp or Fuzzy 1 sets to Fuzzy 2 sets.
 
@@ -613,48 +640,131 @@ class simpleFuzzyIIFuzzifier():
         return toReturn
 
 class NeighbourResumeFuzzyIIFuzzifier(NeighbourResumeFuzzifier):
+    """Class to generate 2nd order dynamic fuzzification of the resumes.
+    """
     def __init__(self, levels:dict[str,float], df_taxonomy:pd.DataFrame, lvlCols:list[str], skillIdCol:str="unique_id"):
+        """A fuzzifier working for the resumes only. Do not provide others. Here, unknown values are fuzzified first using association rules, then taxonomy for completion and confidence are computed dynamically based on association rules.
+        Args:
+            levels (dict[str,float]): The named levels (levels that are known for the system. Outside of it, labels are treated as unknown 
+            df_taxonomy (pd.DataFrame): The taxonomy to use.
+            lvlCols (list[str]): The columns representing the levels of the taxonomy.
+            skillIdCol (str, optional): The column representing the default id of the taxonomy. Defaults to "unique_id".
+        """
         super().__init__(levels, df_taxonomy, lvlCols, skillIdCol)
         
         # Compile the different fuzzification functions
         self.mode = {"associationRules":self.getARDictAlpha}
     
-    def getARDictAlpha(self, unknownSet:set[tuple[int,None]], knownSet:set[tuple[int,float]], frequencyThreshold:int = 10):
-        # Get the skills in the known set and retrieve the id of known skills
-        skills = [list(i) for i in knownSet]
-        skillKnownID = {k[0] for k in knownSet}
-                
-        # Infer unknown if any
-        if unknownSet != set():
-            # For each unknown, match the highest rule in term of expertise (if the threshold is passed)
-            for unkID, _ in unknownSet:
-                possibilities = {self.associationDict[knownID][unkID] for knownID in skillKnownID if self.associationFreqDict[knownID][unkID] >= frequencyThreshold}
-                possibilities.difference_update({None})
-                skills.append([unkID, None] if len(possibilities) == 0 else [unkID, max(possibilities)])
+    def getARDictAlpha(self, unknownSet:set[tuple[int,None]], knownSet:set[tuple[int,float]], frequencyThreshold:int = 10, complete_with:Literal["gamma1","linear","log","fixed","0","none"] = "none", unknown_default:float = 1/3) -> list[list[int,list[float,float,float]]]:
+        """Function to apply AR onto a learner described by a set of unknown skill and a set of known skill. It then compute confidence after taxonomy based completion.
+
+        Args:
+            unknownSet (set[tuple[int,None]]): The set of unknown skills/
+            knownSet (set[tuple[int,float]]): The set of skills with known expertise.
+            frequencyThreshold (int, optional): The threshold to which we consider good support for the association rules.. Defaults to 10.
+            complete_with (Literal[&quot;gamma1&quot;,&quot;linear&quot;,&quot;log&quot;,&quot;fixed&quot;,&quot;0&quot;,&quot;none&quot;], optional): The taxonomy based method to complete the association rule whenever unknown are remaining. Defaults to "none".
+            unknown_default (float, optional): Default used for fixed fuzzification completion. Defaults to 1/3.
+
+        Returns:
+            list[list[int,list[float,float,float]]]: 2nd ordered fuzzified skill-expertise set of the learner (triangles).
+        """
+        # Get the index to impute and the known index
+        knownSetID = {k[0] for k in knownSet}
+        unknownSetID = {k[0] for k in unknownSet}
         
+        # Get the current list of skills (excluding unknown ones for the moment)
+        skills = [list(i) for i in knownSet]
+        
+        arImputedUnknownSetID = unknownSetID.copy()
+        arImputedKnownSetID = knownSetID.copy()
+        arImputedUnknownSet = unknownSet.copy()
+        arImputedKnownSet = knownSet.copy()
+        
+        # Apply association rules
+        if len(unknownSetID) != 0:
+            # For all unknowns
+            for unkID in unknownSetID.copy():
+                # Get all applicable association rules passing the threshold and from the known skills
+                possibilities = {self.associationDict[knownID][unkID] for knownID in knownSetID if self.associationFreqDict[knownID][unkID] >= frequencyThreshold}
+                
+                # Remove all null association (pair of skills without associations)
+                possibilities.difference_update({None})
+                
+                # If no association rules apply, continue, otherwise, update with max
+                if len(possibilities) == 0:
+                    continue
+                else:
+                    skills.append([unkID, max(possibilities)])
+                    arImputedUnknownSetID.remove(unkID)
+                    arImputedKnownSetID.add(unkID)
+                    arImputedUnknownSet.difference_update({(unkID, None)})
+                    arImputedKnownSet.update({(unkID, max(possibilities))})
+        
+        # If AR imputation is insufficient, use other imputation
+        if len(arImputedUnknownSetID) != 0:
+            # If no completion, continue
+            if complete_with == "none":
+                pass
+            else:
+                # Otherwise, apply corresponding completion. (note that in skills = ..., the values uncovered by AR are still present, since they are already known when passed for completion.)
+                if complete_with in ["0","fixed"]:
+                    for unkID in arImputedUnknownSetID:
+                        skills.append([unkID,0] if complete_with == "0" else [unkID, unknown_default])
+                elif complete_with == "gamma1":
+                    skills = self.getWeightedLog2Alpha(arImputedUnknownSet, arImputedKnownSet, gamma=1)
+                elif complete_with == "linear":
+                    skills = self.getLinearAlpha(arImputedUnknownSet, arImputedKnownSet)
+                elif complete_with == "log":
+                    skills = self.getLog2Alpha(arImputedUnknownSet, arImputedKnownSet)
+                
+                # Update state of knowledge
+                arImputedKnownSetID.update(arImputedUnknownSetID)
+                arImputedUnknownSetID = set()
+        
+        # Initialise the skill being returned
         skills_to_return = []
+        
+        # For each skill-expertise pair
         for skill, expertise in skills:
+            # If the expertise is none, return None triangles
             if expertise is None:
                 skills_to_return.append([skill, [expertise, None, None]])
                 continue
+            
+            # Get all applicables AR based on the current accessible rules and prior computation (not updated after completion) 
             possibilities = np.array([
                 self.associationDict[knownID][skill] 
-                for knownID in skillKnownID 
+                for knownID in arImputedKnownSetID 
                 if self.associationFreqDict[knownID][skill] >= frequencyThreshold 
                 and self.associationDict[knownID][skill] is not None
-            ] + [expertise])
+            ] + [expertise]) # Do not forget to add the current expertise [check]
             
+            # Compute the left confidence
             sub = possibilities[possibilities <= expertise]
             left_confidence = abs(expertise - sub.mean()).__round__(6)   
             
+            # Compute the right confidence
             upp = possibilities[possibilities >= expertise]
             right_confidence = abs(expertise - upp.mean()).__round__(6)
 
+            # Form the corresponding triangle.
             skills_to_return.append([skill, [expertise, left_confidence, right_confidence]])
         
         # Return the sorted version
         return sorted(skills_to_return, key = lambda x: x[0])
+           
+    def fuzzify(self, toFuzzify, **kwargs):
+        """Function for applying 2nd order fuzzification on the skill-expertise set. Call super in associationRules mode
 
+        Args:
+            toFuzzify (dict[str,Any]): The resume to fuzzify.
+
+        Returns:
+            The 2nd order fuzzified resumes
+        """
+        return super().fuzzify(toFuzzify, mode="associationRules", **kwargs)
+    
+         
 def loadMasteryLevels() -> tuple[dict]:
     """Load the mastery levels. If you have some changes, do it there.
 
@@ -720,22 +830,25 @@ def loadCourses() -> tuple[dict]:
         
     return courses
 
-def generateTrainTestResumes_and_save(learners:dict[str,Any], fuzzifier:NeighbourResumeFuzzifier, train_proportion:float = 0.7, seed:int = 0) -> tuple[dict]:
+def generateTrainTestResumes_and_save(learners:dict[str,Any], fuzzifier:NeighbourResumeFuzzifier, train_proportion:float = 0.7, seed:int = 0, save:bool = True) -> tuple[dict]:
     """Function to generate the train test split and save them in JSON.
 
     Args:
         learners (dict[str,Any]): The resumes dataset
         train_proportion (float, optional): The proportion that will be used for training. Defaults to 0.7.
         seed (int, optional): The seed of the split. Defaults to 0.
+        save (bool, optional): Whether to save the results into json. Defaults to True.
 
     Returns:
         tuple[dict]: The training and the test set.
     """
     training_resumes, eval_resumes = fuzzifier.train_test_split(learners=learners, trainProportion=train_proportion, seed=seed)
-    with open("data/resumes_train.json", "w") as file:
-        json.dump(training_resumes, file, indent=4)
-    with open("data/resumes_eval.json", "w") as file:
-        json.dump(eval_resumes, file, indent=4)
+    
+    if save:
+        with open("data/resumes_train.json", "w") as file:
+            json.dump(training_resumes, file, indent=4)
+        with open("data/resumes_eval.json", "w") as file:
+            json.dump(eval_resumes, file, indent=4)
     
     return training_resumes, eval_resumes
 
@@ -765,8 +878,8 @@ def generatePreferences_and_save(resumes:dict[str,Any], fuzzifier:NeighbourResum
             indent=4
         )
 
-def fuzzifyResumesAR(fuzzifierAR:NeighbourResumeFuzzifier, fixedFuzzifier:SimpleFuzzifier, training_resumes:dict[str,Any], eval_resumes:dict[str,Any], association:str, fuzzyMasteryLevels:dict[str,Any], frequencyThreshold:int=1, rootPath:str="fuzzifiedData", prefix:str="alt_"):
-    """Function to generate fuzzified training and test set and save them as json. It support all association with fixed, linear, log, gamma and 0 post fuzzification.
+def fuzzifyResumesAR(fuzzifierAR:NeighbourResumeFuzzifier, fixedFuzzifier:SimpleFuzzifier, training_resumes:dict[str,Any], eval_resumes:dict[str,Any], association:str, fuzzyMasteryLevels:dict[str,Any], frequencyThreshold:int=1, rootPath:str="fuzzifiedData", prefix:str="alt_", return_fuzzy_instead:bool = False) -> None|dict[str,dict[str,dict]]:
+    """Function to generate fuzzified training and test set using association rules and save them as json. It support all association with fixed, linear, log, gamma and 0 post fuzzification.
 
     Args:
         fuzzifierAR (NeighbourResumeFuzzifier): The fuzzifier using association rules. Be sure that this fuzzifier has already its association rules computed on the training set. 
@@ -794,25 +907,49 @@ def fuzzifyResumesAR(fuzzifierAR:NeighbourResumeFuzzifier, fixedFuzzifier:Simple
         "eval":eval_resumes
     }
     
+    returnDict = {}
+    
     # For each methods
     for key, value in methods.items():
         # For each sets
+        resultDict = {}
         for datasetMode, resumes in datasets.items():
-            # Open the corresponding file 
-            with open(f"{rootPath}/{datasetMode}/{prefix}{association}{key}c{frequencyThreshold}_fuzzy_{datasetMode}Resumes.json", "w") as file:
-                # Fuzzify using association rules, without loading the AR matrix
-                fuzzyARresumes = fuzzifierAR.fuzzify(resumes, mode="associationRules", association=association, frequencyThreshold=frequencyThreshold, loadARMatrix=False)
-                
-                # Post fuzzify with fixed if it is fixed or 0, with taxonomy methods otherwise
-                if key not in {"Fixed", "0"}:
-                    fuzzifiedResume = fuzzifierAR.fuzzify(fuzzyARresumes, **value)
-                else:
-                    fuzzifiedResume = fixedFuzzifier.fuzzify(fuzzyARresumes, **value)
-                
-                # Dump the files
-                json.dump(fuzzifiedResume, file, indent=4)
+            # Fuzzify using association rules, without loading the AR matrix
+            fuzzyARresumes = fuzzifierAR.fuzzify(resumes, mode="associationRules", association=association, frequencyThreshold=frequencyThreshold, loadARMatrix=False)
+                            
+            # Post fuzzify with fixed if it is fixed or 0, with taxonomy methods otherwise
+            if key not in {"Fixed", "0"}:
+                fuzzifiedResume = fuzzifierAR.fuzzify(fuzzyARresumes, **value)
+            else:
+                fuzzifiedResume = fixedFuzzifier.fuzzify(fuzzyARresumes, **value)
+            
+            if not return_fuzzy_instead:
+                # Open the corresponding file 
+                with open(f"{rootPath}/{datasetMode}/{prefix}{association}{key}c{frequencyThreshold}_fuzzy_{datasetMode}Resumes.json", "w") as file:   
+                    # Dump the files
+                    json.dump(fuzzifiedResume, file, indent=4)
+            else:
+                resultDict[datasetMode] = fuzzifiedResume
+        returnDict[key] = resultDict
+    
+    if return_fuzzy_instead:
+        return returnDict
+                               
+def fuzzifyResumes(taxonomyFuzzifier:NeighbourResumeFuzzifier, fixedFuzzifier:SimpleFuzzifier, training_resumes:dict[str,Any], eval_resumes:dict[str,Any], fuzzyMasteryLevels:dict[str,Any], rootPath:str="fuzzifiedData", prefix:str="alt_", return_fuzzy_instead:bool = False) -> None|dict[str,dict[str,dict]]:
+    """Function to generate fuzzified training and test set using taxonomy based methods and save them as json.
 
-def fuzzifyResumes(taxonomyFuzzifier:NeighbourResumeFuzzifier, fixedFuzzifier:SimpleFuzzifier, training_resumes:dict[str,Any], eval_resumes:dict[str,Any], fuzzyMasteryLevels:dict[str,Any], rootPath:str="fuzzifiedData", prefix:str="alt_"):
+    Args:
+        taxonomyFuzzifier (NeighbourResumeFuzzifier): Fuzzifier handling the taxonomy based methods
+        fixedFuzzifier (SimpleFuzzifier): Fuzzifier handling fixed behaviour
+        training_resumes (dict[str,Any]): training set
+        eval_resumes (dict[str,Any]): evaluation set
+        fuzzyMasteryLevels (dict[str,Any]): the mastery levels
+        rootPath (str, optional): The path to the folder. Defaults to "fuzzifiedData".
+        prefix (str, optional): Prefix to add to the files. Defaults to "alt_".
+        return_fuzzy_instead (bool, optional): Whether to return the result instead of saving into json. Defaults to False.
+    Returns:
+        None|dict[str,dict[str,dict]]: None if not return_fuzzy_instead, the fuzzified results otherwise.
+    """
     # Methods for the fuzzification
     methods = {
         "gamma1":{"mode":"weightedLog2","gamma":1},  
@@ -827,20 +964,89 @@ def fuzzifyResumes(taxonomyFuzzifier:NeighbourResumeFuzzifier, fixedFuzzifier:Si
         "eval":eval_resumes
     }
     
+    returnDict = {}
+    
     # For each methods
     for key, value in methods.items():
         # For each sets
+        resultDict = {}
         for datasetMode, resumes in datasets.items():
-            # Open the corresponding file
-            with open(f"{rootPath}/{datasetMode}/{prefix}{key}_fuzzy_{datasetMode}Resumes.json", "w") as file:
-                # Fuzzify
-                if key not in {"fixed"}:
-                    fuzzifiedResume = taxonomyFuzzifier.fuzzify(resumes, **value)
-                else:
-                    fuzzifiedResume = fixedFuzzifier.fuzzify(resumes, **value)
+            # Fuzzify
+            if key not in {"fixed"}:
+                fuzzifiedResume = taxonomyFuzzifier.fuzzify(resumes, **value)
+            else:
+                fuzzifiedResume = fixedFuzzifier.fuzzify(resumes, **value)
                 
-                # Dump the result
-                json.dump(fuzzifiedResume, file, indent=4)
+            if not return_fuzzy_instead:
+                # Open the corresponding file
+                with open(f"{rootPath}/{datasetMode}/{prefix}{key}_fuzzy_{datasetMode}Resumes.json", "w") as file:
+                    # Dump the result
+                    json.dump(fuzzifiedResume, file, indent=4)
+            else:
+                resultDict[datasetMode] = fuzzifiedResume
+        
+        returnDict[key] = resultDict
+            
+    if return_fuzzy_instead:
+        return returnDict
+
+def fuzzifyIIResumesAR(fuzzifierIIAR:NeighbourResumeFuzzyIIFuzzifier, training_resumes:dict[str,Any], eval_resumes:dict[str,Any], association:str, fuzzyMasteryLevels:dict[str,Any], frequencyThreshold:int=1, rootPath:str="fuzzifiedIIData", prefix:str="alt_", return_fuzzy_instead:bool = False) -> None|dict[str,dict[str,dict]]:
+    """Function to generate 2nd fuzzified training and test set using association rules and save them as json. It support all association with fixed, linear, log, gamma and 0 post fuzzification. It compute the confidence using AR.
+
+
+    Args:
+        fuzzifierIIAR (NeighbourResumeFuzzyIIFuzzifier): The Fuzzy II Fuzzifier.
+        training_resumes (dict[str,Any]): The training resumes.
+        eval_resumes (dict[str,Any]): The evaluation resumes.
+        association (str): The association between `second`, `min` and `weighted`
+        fuzzyMasteryLevels (dict[str,Any]): The dictionary mapping crisp levels to fuzzy I levels. 
+        frequencyThreshold (int, optional): _description_. Defaults to 1.
+        rootPath (str, optional): The path to the saving folder. Defaults to "fuzzifiedIIData".
+        prefix (str, optional): A prefix to add to the file name. Defaults to "alt_".
+        return_fuzzy_instead (bool, optional): Whether to return the fuzzy sets instead of dumping them. Defaults to False.
+
+    Returns:
+        None|dict[str,dict[str,dict]]: The 2nd order fuzzified resumes.
+    """
+    # Method used for the post association rule fuzzification
+    complete_with = {
+        "gamma1":{},
+        "linear":{},
+        "log":{},
+        "fixed":{"unknown_default":fuzzyMasteryLevels["beginner"]},
+        "0":{}
+    }    
+    
+    # Type of dataset used  
+    datasets = {
+        "train":training_resumes,
+        "eval":eval_resumes
+    }
+    
+    returnDict = {}
+    
+    # For each methods
+    for key, value in complete_with.items():
+        # For each sets
+        resultDict = {}
+        for datasetMode, resumes in datasets.items():
+            # Fuzzify using association rules, without loading the AR matrix, compute the confidence
+            fuzzyIIARresumes = fuzzifierIIAR.fuzzify(resumes, association=association, frequencyThreshold=frequencyThreshold, loadARMatrix=False, complete_with=key, **value)
+            
+            # Save
+            if not return_fuzzy_instead:
+                # Open the corresponding file 
+                with open(f"{rootPath}/{datasetMode}/{prefix}{association}{key.title()}c{frequencyThreshold}_fuzzyII_{datasetMode}Resumes.json", "w") as file:   
+                    # Dump the files
+                    json.dump(fuzzyIIARresumes, file, indent=4)
+            else:
+                resultDict[datasetMode] = fuzzyIIARresumes
+        returnDict[key] = resultDict
+    
+    # Return if we do want instead
+    if return_fuzzy_instead:
+        return returnDict
+
 
 if __name__ == "__main__":
     # Load the data
@@ -857,89 +1063,160 @@ if __name__ == "__main__":
     
     # Transform the data
     ## Train-Test Split (no need to uncomment if they are already generated)
-    training_resumes, eval_resumes = generateTrainTestResumes_and_save(resumes, taxonomyFuzzifier, train_proportion=0.7, seed=0)
+    # training_resumes, eval_resumes = generateTrainTestResumes_and_save(resumes, taxonomyFuzzifier, train_proportion=0.7, seed=0)
     
     ## Generate the preferences
-    generatePreferences_and_save(resumes, taxonomyFuzzifier, minWant = 1, maxWant = 5, avoidDistribution = {0:0.6,1:0.25,2:0.15}, seed = 42)
+    # generatePreferences_and_save(resumes, taxonomyFuzzifier, minWant = 1, maxWant = 5, avoidDistribution = {0:0.6,1:0.25,2:0.15}, seed = 42)
     
-    
+    # Instantiate complex fuzzifier
     ## Association rule fuzzifier (resumes)
     ### Instanciation
-    weightedARFuzzifier = NeighbourResumeFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
-    secondARFuzzifier = NeighbourResumeFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
-    minARFuzzifier = NeighbourResumeFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
+    # weightedARFuzzifier = NeighbourResumeFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
+    # secondARFuzzifier = NeighbourResumeFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
+    # minARFuzzifier = NeighbourResumeFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
         
     ### Association rules fitting
-    weightedARFuzzifier.loadAssociationRuleDict(training_resumes, association="weighted")
-    secondARFuzzifier.loadAssociationRuleDict(training_resumes, association="second")
-    minARFuzzifier.loadAssociationRuleDict(training_resumes, association="min")
+    # weightedARFuzzifier.loadAssociationRuleDict(training_resumes, association="weighted")
+    # secondARFuzzifier.loadAssociationRuleDict(training_resumes, association="second")
+    # minARFuzzifier.loadAssociationRuleDict(training_resumes, association="min")
         
     # Fit the association rules for Fuzzy II fuzzifier
-    #secondARFuzzyIIFuzzifier = NeighbourResumeFuzzyIIFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
-    #secondARFuzzyIIFuzzifier.loadAssociationRuleDict(debug_resumes, association="second")
-    #secondARFuzzyIIFuzzifier.fuzzify(debug_resumes, "associationRules", loadARMatrix=False, frequencyThreshold=1)
+    rmseFixedFuzzyIIFuzzififer = SimpleFuzzyIIFuzzifier(fuzzyMasteryLevelsAlt, unknownDefaults=RMSE_BASED_UNKNOWN_FUZZY2_DEFAULT)
+    secondARFuzzyIIFuzzifier = NeighbourResumeFuzzyIIFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
+    minARFuzzyIIFuzzifier = NeighbourResumeFuzzyIIFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
+    weightedARFuzzyIIFuzzifier = NeighbourResumeFuzzyIIFuzzifier(fuzzyMasteryLevelsAlt, pd.read_csv("data/taxonomy.csv"), te.LEVEL_COLS)
+    
+    secondARFuzzyIIFuzzifier.loadAssociationRuleDict(training_resumes, association="second")
+    minARFuzzyIIFuzzifier.loadAssociationRuleDict(training_resumes, association="min")
+    weightedARFuzzyIIFuzzifier.loadAssociationRuleDict(training_resumes, association="weighted")
+    
     
     
     
     
     #### Fuzzy I with weighted associations
-    fuzzifyResumesAR(
-        fuzzifierAR=weightedARFuzzifier, 
-        fixedFuzzifier=fixedFuzzifier, 
+    # fuzzifyResumesAR(
+    #     fuzzifierAR=weightedARFuzzifier, 
+    #     fixedFuzzifier=fixedFuzzifier, 
+    #     training_resumes=training_resumes, 
+    #     eval_resumes=eval_resumes, 
+    #     association="weighted", 
+    #     fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
+    #     frequencyThreshold=1,
+    #     rootPath="fuzzifiedData",
+    #     prefix="alt_"
+    # )
+    
+    # #### Fuzzy I with second association
+    # fuzzifyResumesAR(
+    #     fuzzifierAR=secondARFuzzifier, 
+    #     fixedFuzzifier=fixedFuzzifier, 
+    #     training_resumes=training_resumes, 
+    #     eval_resumes=eval_resumes, 
+    #     association="second", 
+    #     fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
+    #     frequencyThreshold=1,
+    #     rootPath="fuzzifiedData",
+    #     prefix="alt_"
+    # )
+
+    # #### Fuzzy I with min association
+    # fuzzifyResumesAR(
+    #     fuzzifierAR=minARFuzzifier, 
+    #     fixedFuzzifier=fixedFuzzifier, 
+    #     training_resumes=training_resumes, 
+    #     eval_resumes=eval_resumes, 
+    #     association="min", 
+    #     fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
+    #     frequencyThreshold=1,
+    #     rootPath="fuzzifiedData",
+    #     prefix="alt_"
+    # )
+    
+    # #### Fuzzy I based on the taxonomy.
+    # fuzzifyResumes(
+    #     taxonomyFuzzifier=taxonomyFuzzifier,
+    #     fixedFuzzifier=fixedFuzzifier,
+    #     training_resumes=training_resumes,
+    #     eval_resumes=eval_resumes,
+    #     fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
+    #     prefix="alt_"
+    # )
+        
+    # #### Fuzzy I Fixed - On the courses
+    # with open("fuzzifiedData/alt_fixed_fuzzy_courses.json", "w") as file:
+    #     json.dump(fixedFuzzifier.fuzzify(courses, unknownDefault=UNKNOWN_DEFAULT["data/courses.json"]), file, indent=4)
+    
+    # #### Fuzzy I Fixed - On the jobs
+    # with open("fuzzifiedData/alt_fixed_fuzzy_jobs.json", "w") as file:
+    #     json.dump(fixedFuzzifier.fuzzify(jobs, unknownDefault=UNKNOWN_DEFAULT["data/jobs.json"]), file, indent=4)
+    
+    # #### Fuzzy I Fixed - On all the resumes
+    # with open("fuzzifiedData/alt_fixed_fuzzy_resumes.json", "w") as file:
+    #     json.dump(fixedFuzzifier.fuzzify(resumes, unknownDefault=UNKNOWN_DEFAULT["data/resumes.json"]), file, indent=4)
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    ##### FUZZY II #####
+    #### Fuzzy II with weighted associations
+    fuzzifyIIResumesAR(
+        fuzzifierIIAR=weightedARFuzzyIIFuzzifier, 
         training_resumes=training_resumes, 
         eval_resumes=eval_resumes, 
         association="weighted", 
         fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
         frequencyThreshold=1,
-        rootPath="fuzzifiedData",
+        rootPath="fuzzifiedIIData",
         prefix="alt_"
     )
     
-    #### Fuzzy I with second association
-    fuzzifyResumesAR(
-        fuzzifierAR=secondARFuzzifier, 
-        fixedFuzzifier=fixedFuzzifier, 
+    #### Fuzzy II with second association
+    fuzzifyIIResumesAR(
+        fuzzifierIIAR=secondARFuzzyIIFuzzifier, 
         training_resumes=training_resumes, 
         eval_resumes=eval_resumes, 
         association="second", 
         fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
         frequencyThreshold=1,
-        rootPath="fuzzifiedData",
+        rootPath="fuzzifiedIIData",
         prefix="alt_"
     )
 
-    #### Fuzzy I with min association
-    fuzzifyResumesAR(
-        fuzzifierAR=minARFuzzifier, 
-        fixedFuzzifier=fixedFuzzifier, 
+    #### Fuzzy II with min association
+    fuzzifyIIResumesAR(
+        fuzzifierIIAR=minARFuzzyIIFuzzifier, 
         training_resumes=training_resumes, 
         eval_resumes=eval_resumes, 
         association="min", 
         fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
         frequencyThreshold=1,
-        rootPath="fuzzifiedData",
+        rootPath="fuzzifiedIIData",
         prefix="alt_"
     )
     
-    #### Fuzzy I based on the taxonomy.
-    fuzzifyResumes(
-        taxonomyFuzzifier=taxonomyFuzzifier,
-        fixedFuzzifier=fixedFuzzifier,
-        training_resumes=training_resumes,
-        eval_resumes=eval_resumes,
-        fuzzyMasteryLevels=fuzzyMasteryLevelsAlt,
-        prefix="alt_"
-    )
-        
-    #### On the courses
-    with open("fuzzifiedData/alt_fixed_fuzzy_courses.json", "w") as file:
-        json.dump(fixedFuzzifier.fuzzify(courses, unknownDefault=UNKNOWN_DEFAULT["data/courses.json"]), file, indent=4)
+    #### Fuzzy II Fixed (RMSE) - On the courses
+    with open("fuzzifiedIIData/alt_fixedRMSE_fuzzyII_courses.json", "w") as file:
+        json.dump(rmseFixedFuzzyIIFuzzififer.fuzzify(courses, "data/courses.json"), file, indent=4)
     
-    #### On the jobs
-    with open("fuzzifiedData/alt_fixed_fuzzy_jobs.json", "w") as file:
-        json.dump(fixedFuzzifier.fuzzify(jobs, unknownDefault=UNKNOWN_DEFAULT["data/jobs.json"]), file, indent=4)
+    #### Fuzzy II Fixed (RMSE) - On the jobs
+    with open("fuzzifiedIIData/alt_fixedRMSE_fuzzyII_jobs.json", "w") as file:
+        json.dump(rmseFixedFuzzyIIFuzzififer.fuzzify(jobs, "data/jobs.json"), file, indent=4)
     
-    #### On all the resumes
-    with open("fuzzifiedData/alt_fixed_fuzzy_resumes.json", "w") as file:
-        json.dump(fixedFuzzifier.fuzzify(resumes, unknownDefault=UNKNOWN_DEFAULT["data/resumes.json"]), file, indent=4)
-        
+    #### Fuzzy II Fixed (RMSE) - On the training resumes
+    with open("fuzzifiedIIData/train/alt_fixedRMSE_fuzzyII_trainResumes.json", "w") as file:
+        json.dump(rmseFixedFuzzyIIFuzzififer.fuzzify(training_resumes, "data/resumes.json"), file, indent=4)
+    
+    #### Fuzzy II Fixed (RMSE) - On the eval resumes
+    with open("fuzzifiedIIData/eval/alt_fixedRMSE_fuzzyII_evalResumes.json", "w") as file:
+        json.dump(rmseFixedFuzzyIIFuzzififer.fuzzify(training_resumes, "data/resumes.json"), file, indent=4)
+    
+    #### Fuzzy II Fixed (RMSE) - On all the resumes
+    with open("fuzzifiedIIData/alt_fixedRMSE_fuzzyII_resumes.json", "w") as file:
+        json.dump(rmseFixedFuzzyIIFuzzififer.fuzzify(resumes, "data/resumes.json"), file, indent=4)
+    

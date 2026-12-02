@@ -392,16 +392,16 @@ if __name__ == "__main__":
         courses = json.load(file)
     
     # Whether to use alternative default or not
-    USE_ALT = False
+    USE_ALT = True
     
     # Get taxonomy
     taxonomy = pd.read_csv("data/taxonomy.csv")
     
     # Initialise for resumes
-    fuzzyResumeEval = FuzzyResumeEvaluator(fuzzyMasteryLevels if not USE_ALT else fuzzyMasteryLevelsAlt, taxonomy, LEVEL_COLS, "unique_id")
-    fuzzyResumePlusTrainingEval = FuzzyResumeEvaluator(fuzzyMasteryLevels if not USE_ALT else fuzzyMasteryLevelsAlt, taxonomy, LEVEL_COLS, "unique_id")
-    fuzzyResumeEval.loadResume(resumes)
-    fuzzyResumePlusTrainingEval.loadResume(resumes_train)
+    #fuzzyResumeEval = FuzzyResumeEvaluator(fuzzyMasteryLevels if not USE_ALT else fuzzyMasteryLevelsAlt, taxonomy, LEVEL_COLS, "unique_id")
+    #fuzzyResumePlusTrainingEval = FuzzyResumeEvaluator(fuzzyMasteryLevels if not USE_ALT else fuzzyMasteryLevelsAlt, taxonomy, LEVEL_COLS, "unique_id")
+    #fuzzyResumeEval.loadResume(resumes)
+    #fuzzyResumePlusTrainingEval.loadResume(resumes_train)
     
     # Initialise for jobs
     fuzzyJobEval = FuzzyResumeEvaluator(fuzzyMasteryLevels if not USE_ALT else fuzzyMasteryLevelsAlt, taxonomy, LEVEL_COLS, "unique_id")
@@ -411,10 +411,10 @@ if __name__ == "__main__":
     fuzzyCoursesRequirementEval, fuzzyCoursesAcquirementsEval = convertCoursesForEvaluation(courses, fuzzyMasteryLevels if not USE_ALT else fuzzyMasteryLevelsAlt, taxonomy, LEVEL_COLS, "unique_id") 
     
     # Parameters
-    modes = ["linear","log2","weighted","weightedLog2"] #["linear","log2","weighted","weightedLog2"]
-    P = np.arange(0.01,1.01,0.01)
-    N = 10
-    gamma = np.arange(0,1.01,0.01)
+    #modes = ["linear","log2","weighted","weightedLog2"] #["linear","log2","weighted","weightedLog2"]
+    P = [0.01] # np.arange(0.01,1.01,0.01)
+    N = 100 # 10
+    #gamma = np.arange(0,1.01,0.01)
     
     #### RESUME EVALUATION
     # Eval for fixed (default levels)
@@ -431,7 +431,7 @@ if __name__ == "__main__":
     # fuzzyResumeEval.evaluateOnTaxonomy(modes=modes, P=P, seeds=list(range(N)), gamma=gamma, outPath="out/onTaxonomyAltEvaluation2.csv")
     
     # With Training over alternative
-    fuzzyResumePlusTrainingEval.evaluateOnTaxonomy(modes=modes, P=P, seeds=list(range(N)), gamma=gamma, outPath="out/onTaxonomyAltTrainEvaluation.csv")
+    #fuzzyResumePlusTrainingEval.evaluateOnTaxonomy(modes=modes, P=P, seeds=list(range(N)), gamma=gamma, outPath="out/onTaxonomyAltTrainEvaluation.csv")
     
     # Uncomment for association rules
     # fuzzyResumeEval.evaluateOnRulesAssociations(
@@ -496,4 +496,4 @@ if __name__ == "__main__":
     # For Acquirements
     # fuzzyCoursesAcquirementsEval.evaluateOnFixed(P, seeds=list(range(N)), unknownDefault=0.5, outPath="out/onFixedCoursesAcquirements2.csv")
     # Alternative levels
-    # fuzzyCoursesAcquirementsEval.evaluateOnFixed(P, seeds=list(range(N)), unknownDefault=0.6666666666666667, outPath="out/onFixedAltCoursesAcquirements2.csv")
+    fuzzyCoursesAcquirementsEval.evaluateOnFixed(P, seeds=list(range(N)), unknownDefault=0.6666666666666667, outPath="out/onFixedAltCoursesAcquirements2.csv")
