@@ -172,8 +172,8 @@ if (sys.nframe() == 0){
     #readODS::write_ods(avgRewardDf %>% filter(Iteration==500000, Metric=="altSplitNNACCUIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplitNNACCUIR80.ods", sheet = "avgReward", append = T)
     #readODS::write_ods(avgPrefCoverageDf %>% filter(Iteration==500000, Metric=="altSplitNNACCUIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplitNNACCUIR80.ods", sheet = "avgPrefCov", append = T)
     
-    #readODS::write_ods(avgJobDf %>% filter(Iteration==500000, Metric=="altSplit50UIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplit50UIR80.ods", sheet = "avgJob")
-    #readODS::write_ods(avgRewardDf %>% filter(Iteration==500000, Metric=="altSplit50UIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplit50UIR80.ods", sheet = "avgReward", append = T)
-    #readODS::write_ods(avgPrefCoverageDf %>% filter(Iteration==500000, Metric=="altSplit50UIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplit50UIR80.ods", sheet = "avgPrefCov", append = T)
+    readODS::write_ods(avgJobDf %>% filter(Iteration==500000, Metric=="altSplit50UIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplit50UIR80.ods", sheet = "avgJob")
+    readODS::write_ods(avgRewardDf %>% filter(Iteration==500000, Metric=="altSplit50UIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplit50UIR80.ods", sheet = "avgReward", append = T)
+    readODS::write_ods(avgPrefCoverageDf %>% filter(Iteration==500000, Metric=="altSplit50UIR80", !(Method %in% excludeMethods)) %>% na.omit(), path = "bootResults_altSplit50UIR80.ods", sheet = "avgPrefCov", append = T)
 }
 
