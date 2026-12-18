@@ -1,6 +1,138 @@
 import numpy as np
+import warnings
 from numba import njit
-from . import helperBenchmark as hb
+#from . import helperBenchmark as hb
+
+##### FROM SCRATCH AGAIN #####
+def triangleAdd(t1:np.ndarray[float], t2:np.ndarray[float]) -> np.ndarray[float]:
+    """Add two triangles together (batch allowed).
+    Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Addition of `t1 + t2` is defined as: `<e1+e2, cl1+cl2, cr1+cr2>`.
+    Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
+
+    Args:
+        t1 (np.ndarray[float]): `b` triangles packed in the shape `(b,3)`
+        t2 (np.ndarray[float]): `b'` triangles packed in the shape `(b',3)`. Note that b and b' must be broadcastable
+
+    Returns:
+        np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the addition of the broadcasted triangles
+    """
+    return t1 + t2
+
+def triangleSub(t1:np.ndarray[float], t2:np.ndarray[float]) -> np.ndarray[float]:
+    """Subtract two triangles together (batch allowed).
+    Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Subtraction of `t1 - t2` is defined as: `<e1-e2, cl1+cr2, cr1+cl2>`.
+    Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
+
+    Args:
+        t1 (np.ndarray[float]): `b` triangles packed in the shape `(b,3)`
+        t2 (np.ndarray[float]): `b'` triangles packed in the shape `(b',3)`. Note that b and b' must be broadcastable
+
+    Returns:
+        np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the subtraction of the broadcasted triangles
+    """
+    E1, CL1, CR1 = t1.T
+    E2, CL2, CR2 = t2.T
+    return np.column_stack((E1-E2, CL1+CR2, CR1+CL2))
+
+def triangleMul(t1:np.ndarray[float], t2:np.ndarray[float]) -> np.ndarray[float]:
+    """Multiply two triangles together (batch allowed).
+    Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Let `v = {(e1-cl1)*(e2-cl2), (e1-cl1)*(e2+cr2), (e1+cr1)*(e2-cl2), (e1+cr1)*(e2+cr2)}`, then the 
+    multiplication of `t1 * t2` is defined as: `<e1*e2, e1*e2-min(v), max(v)-e1*e2>`.
+    Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
+
+    Args:
+        t1 (np.ndarray[float]): `b` triangles packed in the shape `(b,3)`
+        t2 (np.ndarray[float]): `b'` triangles packed in the shape `(b',3)`. Note that b and b' must be broadcastable
+
+    Returns:
+        np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the multiplication of the broadcasted triangles
+    """
+    # Get first triangle and compute absolute values
+    E1, CL1, CR1 = t1.T
+    L1, R1 = E1 - CL1, E1 + CR1 
+    
+    # Get second triangle and compute absolute values
+    E2, CL2, CR2 = t2.T
+    L2, R2 = E2 - CL2, E2 + CR2
+    
+    # Compute nu
+    nu = np.column_stack((L1*L2, L1*R2, R1*L2, R1*R2))
+    numin = np.min(nu, axis=1)
+    numax = np.max(nu, axis=1)
+    
+    # Compute E1*E2
+    EMUL = E1*E2 
+    
+    # Make the multiplication
+    return np.column_stack((EMUL, EMUL-numin, numax-EMUL))
+
+def triangleDiv(t1:np.ndarray[float], t2:np.ndarray[float]) -> np.ndarray[float]:
+    """Divide two triangles together (batch allowed).
+    Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Let `v = {(e1-cl1)/(e2-cl2), (e1-cl1)/(e2+cr2), (e1+cr1)/(e2-cl2), (e1+cr1)/(e2+cr2)}`, then the 
+    division of `t1 / t2` is defined as: `<e1/e2, e1/e2-min(v), max(v)-e1/e2>`.
+    Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
+
+    Args:
+        t1 (np.ndarray[float]): `b` triangles packed in the shape `(b,3)`
+        t2 (np.ndarray[float]): `b'` triangles packed in the shape `(b',3)`. Note that b and b' must be broadcastable
+
+    Returns:
+        np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the division of the broadcasted triangles
+    ## Warning
+        **1. `e2` must be different to zero.**
+        **2. If a denominator is zero, fallback to other denominator in `v`**
+        **3. If all denominator are zero then `e2` is equal to zero. Don't test your luck, dividing by zero is unmanageable here**
+    
+    """
+    # Get first triangle and compute absolute values
+    E1, CL1, CR1 = t1.T
+    L1, R1 = E1 - CL1, E1 + CR1 
+    
+    # Get second triangle and compute absolute values
+    E2, CL2, CR2 = t2.T
+    L2, R2 = E2 - CL2, E2 + CR2
+    
+    # Get the mask of zero divisor
+    L2_ZERO_MASK = L2==0
+    R2_ZERO_MASK = R2==0
+    
+    with warnings.catch_warnings():
+        # Avoid warning due to nan and zeros
+        warnings.filterwarnings("ignore",message="divide by zero encountered in divide",category=RuntimeWarning)
+        warnings.filterwarnings("ignore",message="All-NaN slice encountered",category=RuntimeWarning)
+        warnings.filterwarnings("ignore",message="invalid value encountered in divide",category=RuntimeWarning)
+
+        # Compute the central division
+        EDIV = E1/E2
+        
+        # Compute nu as all and specific in case of zero denominator
+        nu = np.column_stack((L1/L2, L1/R2, R1/L2, R1/R2))
+        nu_l = nu[:,[0,2]]
+        nu_r = nu[:,[1,3]]
+        
+        # Compute CLD, adapt the computation to the constraint of each triangles
+        CLD = EDIV - np.nanmin(nu, axis=1)
+        CLD[L2_ZERO_MASK] = EDIV[L2_ZERO_MASK] - np.nanmin(nu_r, axis=1)[L2_ZERO_MASK]
+        CLD[R2_ZERO_MASK] = EDIV[R2_ZERO_MASK] - np.nanmin(nu_l, axis=1)[R2_ZERO_MASK]
+        
+        # Do same for CRD
+        CRD = np.nanmax(nu, axis=1) - EDIV
+        CRD[L2_ZERO_MASK] = np.nanmax(nu_r, axis=1)[L2_ZERO_MASK] - EDIV[L2_ZERO_MASK]
+        CRD[R2_ZERO_MASK] = np.nanmax(nu_l, axis=1)[R2_ZERO_MASK] - EDIV[R2_ZERO_MASK]
+        
+        # Ensure we do not end up with negative confidence. If it happen, switch confidence to the other side and keep the maximum. Put 0 in place of negative expertise.
+        CLDRet, CRDRet = CLD.copy(), CRD.copy()
+        
+        # Make the update 
+        CLDRet = np.maximum(CLD, 0)
+        CRDRet = np.maximum(CRD, 0)
+
+        # Switch the dispersion
+        CLDRet = np.where(CRD < 0, np.maximum(CLD, np.abs(CRD)), CLDRet)
+        CRDRet = np.where(CLD < 0, np.maximum(CRD, np.abs(CLD)), CRDRet)
+        
+    # Return the triangles
+    return np.column_stack((EDIV, CLDRet, CRDRet))
 
 # VERIFIED
 def InclusionDegree(learner: np.ndarray[float], jobs: np.ndarray[float]) -> np.ndarray[float]:
@@ -525,54 +657,119 @@ def _nb_InvertedInclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float
     invertedLearner[:,:,2] = learner[:,:,1]
     return _nb_InclusionDegree(invertedLearner, 1-jobs)
 
-
-#if __name__ == "__main__":
-#    # (1st skill) Fully Disjoint [OK] 
-#    # (2nd skill) Fully Included [OK]
-#    # (3rd skill) Phantom Intersection (left) [OK]
-#    # (4th skill) Phantom Intersection (right) [OK]
-#    # (5th skill) Phantom Intersection (none) [OK]
-#    # (6th skill) Partial Inclusion (Requirement First) [OK]
-#    # (7th skill) Partial Inclusion (Provider First) [OK]
-#    # (8th skill) Partial Inclusion (Full Step, Provider Max out) [OK]
-#    # (9th skill) Partial Inclusion (Full Step, Provider Max in) [OK]
-#    # (10th skill) Partial Inclusion (Crisp Provider Max Out) [OK]
-#    # (11th job) INCLUSION FOR EVERYTHING
-#    learner_expertise = np.array([0.15, 0.70, 0.35, 0.50, 0.50, 0.50, 0.70, 0.55, 0.65, 0.50]) 
-#    learner_left =      np.array([0.10, 0.10, 0.10, 0.35, 0.30, 0.10, 0.50, 0.50, 0.50, 0.00])
-#    learner_right =     np.array([0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.00])
-#   
-#    job_expertise =     np.array([
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (1st skill) Fully Disjoint
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (2nd skill) Fully Included
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (3rd skill) Phantom Intersection (left)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (4th skill) Phantom Intersection (right)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (5th skill) Phantom Intersection (none)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (6th skill) Partial Inclusion (Requirement First)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (7th skill) Partial Inclusion (Provider First)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (8th skill) Partial Inclusion (Full Step, Provider Max Out)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (9th skill) Partial Inclusion (Full Step, Provider Max In)
-#                                 [1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00],  # (10th skill) Partial Inclusion (Crisp Provider Max Out)
-#                                 [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00]   # (11th job) INCLUSION FOR EVERYTHING        
-#    ])
-#    
-#    job_confidence =    np.array([
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (1st skill) Fully Disjoint
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (2nd skill) Fully Included
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (3rd skill) Phantom Intersection (left)
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (4th skill) Phantom Intersection (right)
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (5th skill) Phantom Intersection (none)
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (6th skill) Partial Inclusion (Requirement First)
-#                                 [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (7th skill) Partial Inclusion (Provider First)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (8th skill) Partial Inclusion (Full Step, Provider Max Out)
-#                                 [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (9th skill) Partial Inclusion (Full Step, Provider Max In)
-#                                 [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00],  # (10th skill) Partial Inclusion (Crisp Provider Max Out)
-#                                 [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00]   # (11th job) INCLUSION FOR EVERYTHING
-#    ])
-#    
-#    learner = np.column_stack((learner_expertise, learner_left, learner_right)) # (S,3)
-#    jobs = np.stack((job_expertise, job_confidence), axis=2) # (J,S,2)
-#    
-#    minimumInclusionDegree(learner, jobs)
+class TriangleTestManager:
+    testsCompletion = {}
+        
+    def __init__(self, test_name = None, ANSWER = None):
+        self.test_name, self.ANSWER = test_name, ANSWER
+        self.response = None
+        
+    def __enter__(self):
+        return self
+    
+    def __exit__(self, exc_type, exc_value, exc_traceback):
+        if exc_type is not None:
+            print(f"\n-----\n{self.test_name}:\n")
+            print(f"Exception type: {exc_type}")
+            print(f"Exception: {exc_value}")
+            TriangleTestManager.testsCompletion[self.test_name] = "REJECT"
+            return True
+        if self.response is None:
+            TriangleTestManager.testsCompletion[self.test_name] = "UNREGISTERED"
+            return True
+            
+        try:
+            assert np.allclose(self.response, self.ANSWER, equal_nan=True), f"""\n-----\n{self.test_name}\nAnswer (real):\n{self.ANSWER}\nResponse:\n{self.response}"""
+        except Exception as e:
+            TriangleTestManager.testsCompletion[self.test_name] = "REJECT"
+            print(e)
+        else:
+            TriangleTestManager.testsCompletion[self.test_name] = "PASS"
+        return True
+    
+    def printSummary(self):
+        print(f"\n-----\nResponse Summary:\n")
+        for key, value in TriangleTestManager.testsCompletion.items():
+            print(f"{key}: {value}")
+        print(f"\n-----\n")
 
 
+if __name__ == "__main__":
+    # (1st skill) Fully Disjoint [OK] 
+    # (2nd skill) Fully Included [OK]
+    # (3rd skill) Phantom Intersection (left) [OK]
+    # (4th skill) Phantom Intersection (right) [OK]
+    # (5th skill) Phantom Intersection (none) [OK]
+    # (6th skill) Partial Inclusion (Requirement First) [OK]
+    # (7th skill) Partial Inclusion (Provider First) [OK]
+    # (8th skill) Partial Inclusion (Full Step, Provider Max out) [OK]
+    # (9th skill) Partial Inclusion (Full Step, Provider Max in) [OK]
+    # (10th skill) Partial Inclusion (Crisp Provider Max Out) [OK]
+    # (11th job) INCLUSION FOR EVERYTHING
+    learner_expertise = np.array([0.15, 0.70, 0.35, 0.50, 0.50, 0.50, 0.70, 0.55, 0.65, 0.50]) 
+    learner_left =      np.array([0.10, 0.10, 0.10, 0.35, 0.30, 0.10, 0.50, 0.50, 0.50, 0.00])
+    learner_right =     np.array([0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.00])
+  
+    job_expertise =     np.array([
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (1st skill) Fully Disjoint
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (2nd skill) Fully Included
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (3rd skill) Phantom Intersection (left)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (4th skill) Phantom Intersection (right)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (5th skill) Phantom Intersection (none)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (6th skill) Partial Inclusion (Requirement First)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (7th skill) Partial Inclusion (Provider First)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (8th skill) Partial Inclusion (Full Step, Provider Max Out)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (9th skill) Partial Inclusion (Full Step, Provider Max In)
+                                [1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00],  # (10th skill) Partial Inclusion (Crisp Provider Max Out)
+                                [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00]   # (11th job) INCLUSION FOR EVERYTHING        
+    ])
+   
+    job_confidence =    np.array([
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (1st skill) Fully Disjoint
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (2nd skill) Fully Included
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (3rd skill) Phantom Intersection (left)
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (4th skill) Phantom Intersection (right)
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (5th skill) Phantom Intersection (none)
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (6th skill) Partial Inclusion (Requirement First)
+                                [0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30],  # (7th skill) Partial Inclusion (Provider First)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (8th skill) Partial Inclusion (Full Step, Provider Max Out)
+                                [0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60],  # (9th skill) Partial Inclusion (Full Step, Provider Max In)
+                                [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00],  # (10th skill) Partial Inclusion (Crisp Provider Max Out)
+                                [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00]   # (11th job) INCLUSION FOR EVERYTHING
+    ])
+   
+    learner = np.column_stack((learner_expertise, learner_left, learner_right)) # (S,3)
+    jobs = np.stack((job_expertise, job_confidence), axis=2) # (J,S,2)
+   
+    #### Tests ####
+    ANSWER_ADD = np.column_stack(([0.65, 1.4, 0.9, 1.15, 1], [0.2, 0.6, 0.6, 0.85, 0.3], [0.2, 0.2, 0.2, 0.2, 0.1]))
+    with TriangleTestManager("ANSWER_ADD", ANSWER_ADD) as ttm:
+        ttm.response = triangleAdd(learner[:5], learner[5:])
+    
+    ANSWER_BROADCAST_MINUS_ADD = np.column_stack(([-0.35, 0.2, -0.15, 0, 0, 0, 0.2, 0.05, 0.15, 0], [0.8, 0.8, 0.8, 1.05, 1, 0.8, 1.2, 1.2, 1.2, 0.7], [1.3, 1.3, 1.3, 1.3, 1.3, 1.3, 1.3, 1.3, 1.3, 1.2]))
+    with TriangleTestManager("ANSWER_BROADCAST_MINUS_ADD", ANSWER_BROADCAST_MINUS_ADD) as ttm:
+        ttm.response = triangleAdd(learner, np.array([-0.5, 0.7, 1.2]))
+    
+    ANSWER_SUB = np.column_stack(([-0.35, 0, -0.2, -0.15, 0], [0.2, 0.2, 0.2, 0.45, 0.3], [0.2, 0.6, 0.6, 0.6, 0.1]))
+    with TriangleTestManager("ANSWER_SUB", ANSWER_SUB) as ttm:
+        ttm.response = triangleSub(learner[:5], learner[5:])
+    
+    ANSWER_BROADCAST_MINUS_SUB = np.column_stack(([0.65, 1.2, 0.85, 1, 1, 1, 1.2, 1.05, 1.15, 1], [1.3, 1.3, 1.3, 1.55, 1.5, 1.3, 1.7, 1.7, 1.7, 1.2], [0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.7]))
+    with TriangleTestManager("ANSWER_BROADCAST_MINUS_ADD", ANSWER_BROADCAST_MINUS_SUB) as ttm:
+        ttm.response = triangleSub(learner, np.array([-0.5, 0.7, 1.2]))
+    
+    ANSWER_MUL = np.column_stack(([0.075, 0.49, 0.1925, 0.325, 0.25], [0.055, 0.37, 0.18, 0.3025, 0.15], [0.075, 0.15, 0.1, 0.125, 0.05]))
+    with TriangleTestManager("ANSWER_MUL", ANSWER_MUL) as ttm:
+        ttm.response = triangleMul(learner[:5], learner[5:])
+    
+    ANSWER_BROADCAST_MINUS_MUL = np.column_stack(([-0.075, -0.35, -0.175, -0.25, -0.25, -0.25, -0.35, -0.275, -0.325, -0.25], [0.225, 0.61, 0.365, 0.47, 0.47, 0.47, 0.61, 0.505, 0.575, 0.35], [0.25, 0.91, 0.49, 0.67, 0.67, 0.67, 0.91, 0.73, 0.85, 0.6]))
+    with TriangleTestManager("ANSWER_BROADCAST_MINUS_MUL", ANSWER_BROADCAST_MINUS_MUL) as ttm:
+        ttm.response = triangleMul(learner, np.array([-0.5, 0.7, 1.2]))
+        
+    ANSWER_DIV_UNDEF_DISP_HANDLING = np.row_stack(([100/3, 638/7, 0], [np.nan, np.nan, np.nan], [-1,0,1], [1,1,0], [1,1,0], [1/2,0,0], [6,2,2], [1,0.25,0.5]))
+    with TriangleTestManager("ANSWER_DIV_UNDEF_DISP_HANDLING", ANSWER_DIV_UNDEF_DISP_HANDLING) as ttm:
+        ttm.response = triangleDiv(
+            np.row_stack(([1200, 1201, 14], [0,0,0], [1,1,1], [1,1,1], [-1,1,1], [3,0,0], [3,1,1], [3,0,0]), dtype=float), 
+            np.row_stack(([36, 57, 92], [0,0,0], [-1,1,1], [1,1,1], [-1,1,1], [6,0,0], [1/2,0,0], [3,1,1]), dtype=float))
+    
+    TriangleTestManager().printSummary()
