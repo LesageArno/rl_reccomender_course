@@ -18,7 +18,7 @@ feature: "UIR"                                                                # 
 use_numba: true
 
 # Training and Synthetic data parameters
-# trainProportion: 0.70                                                       # Proportion of the data used in training set. If 0 or unspecified, then everything is used in evaluation and the training is done on synthetic data
+trainProportion: 0.70                                                       # Proportion of the data used in training set. If 0 or unspecified, then everything is used in evaluation and the training is done on synthetic data
 # Path for the evaluation, preferences and training sets
 training_path: Data - Collection/Final/resumes_train.json
 eval_path: Data - Collection/Final/resumes_eval.json

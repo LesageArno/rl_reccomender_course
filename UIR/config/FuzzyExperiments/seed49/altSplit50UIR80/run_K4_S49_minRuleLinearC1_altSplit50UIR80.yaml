@@ -18,7 +18,7 @@ feature: "UIR"                                                                # 
 use_numba: true
 
 # Training and Synthetic data parameters
-# trainProportion: 0.70                                                       # Proportion of the data used in training set. If 0 or unspecified, then everything is used in evaluation and the training is done on synthetic data
+trainProportion: 0.70                                                       # Proportion of the data used in training set. If 0 or unspecified, then everything is used in evaluation and the training is done on synthetic data
 # Path for the evaluation, preferences and training sets (if provided, cv path are not changed)
 training_path: Data - Collection/Fuzzy/train/alt_minLinearc1_fuzzy_trainResumes.json
 eval_path: Data - Collection/Fuzzy/eval/alt_minLinearc1_fuzzy_evalResumes.json
