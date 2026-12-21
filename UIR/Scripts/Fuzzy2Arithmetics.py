@@ -70,9 +70,9 @@ def triangleAdd(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
         np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the addition of the broadcasted triangles
     """
     # Transform input into triangle if necessary
-    if isinstance(t1, float):
+    if isinstance(t1, (float,int)):
         t1 = scalarToTriangle(t1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
         
     # Compute result and return
@@ -91,9 +91,9 @@ def triangleSub(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
         np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the subtraction of the broadcasted triangles
     """
     # Transform input into triangle if necessary
-    if isinstance(t1, float):
+    if isinstance(t1, (float,int)):
         t1 = scalarToTriangle(t1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
         
     # Compute results and return
@@ -115,9 +115,9 @@ def triangleMul(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
         np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the multiplication of the broadcasted triangles
     """
     # Transform input into triangle if necessary
-    if isinstance(t1, float):
+    if isinstance(t1, (float,int)):
         t1 = scalarToTriangle(t1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
     
     # Get first triangle and compute absolute values
@@ -158,9 +158,9 @@ def triangleDiv(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
     
     """
     # Transform input into triangle if necessary
-    if isinstance(t1, float):
+    if isinstance(t1, (float,int)):
         t1 = scalarToTriangle(t1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
     
     # Get first triangle and compute absolute values
@@ -226,9 +226,9 @@ def triangleUnion(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.
         np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the union of the broadcasted triangles
     """
     # Transform input into triangle if necessary
-    if isinstance(t1, float):
+    if isinstance(t1, (float,int)):
         t1 = scalarToTriangle(t1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
     
     # Get first triangle and compute absolute values
@@ -258,9 +258,9 @@ def triangleDelta(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.
         np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the delta of the broadcasted triangles
     """ 
     # Transform input into triangle if necessary
-    if isinstance(t1, float):
+    if isinstance(t1, (float,int)):
         t1 = scalarToTriangle(t1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
     
     # Compute the delta as the union between 0 and the subtraction of the triangle t1 and t2
@@ -280,9 +280,9 @@ def rampTriangleDelta(r1:np.ndarray[float]|float, t2:np.ndarray[float]|float) ->
         np.ndarray[float]: An array of shape `(max(b,b'),3)`, containing the delta of the broadcasted ramps and triangles
     """ 
     # Transform input into triangle if necessary
-    if isinstance(r1, float):
+    if isinstance(r1, (float,int)):
         r1 = scalarToRamp(r1)
-    if isinstance(t2, float):
+    if isinstance(t2, (float,int)):
         t2 = scalarToTriangle(t2)
     
     # Transform the ramp into triangle, then compute the delta

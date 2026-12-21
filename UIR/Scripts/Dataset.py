@@ -79,8 +79,7 @@ class Dataset:
         self.load_jobs()
         self.load_courses()
         self.get_subsample()
-        if self.fuzzyMode < 2:
-            self.make_course_consistent()
+        self.make_course_consistent()
     
     # VERIFIED (dependencies: None)
     # ATTRIBUTES DEPENDENCIES: config [taxonomy_path, level_3], skills
@@ -163,18 +162,20 @@ class Dataset:
             
             # If we are working with Fuzzy II, then use fuzzy arithmetics
             if self.fuzzyMode == 2 and mode=="acquire":
-                # This is fuzzy II average for TFN
+                # Bounded Fuzzy II Average:  we guarantee everything stays between 0 and 1
                 m = len(avg_skills[skill])
                 e = sum(i[0] for i in avg_skills[skill])
                 el = sum(i[0]-i[1] for i in avg_skills[skill])
                 er = sum(i[0]+i[2] for i in avg_skills[skill])
+                
+                # Compute the division
                 nu = {el/m, er/m}
                 
                 # No need to add bound during retransfer into TFN because 0 <= min(nu) <= e/m <= max(nu) <=1
-                avg_skills[skill] = [round(e/m,6), round(e/m - min(nu), 6), round(max(nu) - e/m,6)]
+                avg_skills[skill] = [round(e/m,6), round(e/m-min(nu),6), round(max(nu)-e/m,6)]
                 continue
             elif self.fuzzyMode == 2 and mode=="require":
-                # Reminder el >= e
+                # Reminder el >= e, this is average ramp (already absolute)
                 m = len(avg_skills[skill])
                 e = sum(i[0] for i in avg_skills[skill])
                 el = sum(i[1] for i in avg_skills[skill])
@@ -266,13 +267,23 @@ class Dataset:
         
         # For each learner retrieve their preferences (negative: don't want, positive:want, neutral: don't care)
         for learner, pref in preferences.items():
+            
+            # Get the preferences iff the learner is in the dataset
             ind = self.learners_index.get(learner, None)
             if ind is None:
                 continue
             pref_arr = np.array(pref)
-            self.learners_wants[ind, :] = pref_arr[:,1] > 0
-            self.learners_avoids[ind, :] = pref_arr[:,1] < 0
-
+            
+            # If fuzzy I or crisp, proceed normally
+            if self.fuzzyMode < 2:
+                self.learners_wants[ind, :] = pref_arr[:,1] > 0
+                self.learners_avoids[ind, :] = pref_arr[:,1] < 0
+            
+            # Otherwise, repeat dimension to match the shape
+            elif self.fuzzyMode == 2:
+                self.learners_wants[ind, :] = np.repeat([pref_arr[:,1] > 0], 3, axis=0).T
+                self.learners_avoids[ind, :] = np.repeat([pref_arr[:,1] < 0], 3, axis=0).T
+                
     # VERIFIED (dependencies: get_avg_skills [require])
     # ATTRIBUTES DEPENDENCIES: config [job_path], fuzzyMode, skills
     def load_jobs(self, replace_unk=3):
@@ -397,15 +408,21 @@ class Dataset:
                 provided_level = course[1][skill_id]
                 
                 # Case where provided are below the requirements
-                if provided_level != 0 and provided_level <= required_level:
-                    if provided_level == 1:
-                        course[0][skill_id] = 0
-                    else:
+                if self.fuzzyMode < 2:
+                    if provided_level != 0 and provided_level <= required_level:
                         if self.fuzzyMode == 0:
                             course[0][skill_id] = provided_level - 1
                         elif self.fuzzyMode == 1:
                             course[0][skill_id] = min(provided_level, required_level) # Should be min(provided_level, required_level in fuzzy) 
-
+                
+                # Fuzzy II
+                elif self.fuzzyMode == 2:
+                    ep, clp, crp = provided_level.T
+                    er, cr, _ = required_level.T
+                    if (ep - clp < cr or ep < er) and (ep+crp!=0):
+                        course[0][skill_id][0] = min(ep, er)
+                        course[0][skill_id][1] = min(cr, ep-clp)
+                        
     # VERIFIED (dependencies: None)
     # ATTRIBUTES DEPENDENCIES: fuzzyMode, jobs
     def get_jobs_inverted_index(self):
