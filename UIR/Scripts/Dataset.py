@@ -457,15 +457,15 @@ class Dataset:
             if self.fuzzyMode < 2:
                 nb_applicable_jobs = int(_nb_applicable_jobs_numba(learner, jobs, threshold))
             elif self.fuzzyMode == 2:
-                nb_applicable_jobs = int(_nb_FuzzyII_applicable_jobs_numba(learner, jobs, threshold))
+                nb_applicable_jobs = int((f2A._nb_inclusionDegree(np.expand_dims(learner, axis=0), jobs).min(axis=1)>=threshold).sum()) #np.int to int          
             return nb_applicable_jobs
+        
+        # If fuzzy II, proceed with minimum inclusion degree, not fractional match
+        elif self.fuzzyMode == 2:
+            return int((f2A.minimumInclusionDegree(np.expand_dims(learner, axis=0), jobs)>=threshold).sum()) # np.int to int    
 
         # Early exit: no jobs or no required skills anywhere
-        if self.fuzzyMode < 2:
-            job_required_counts = np.count_nonzero(self.jobs, axis=1)  # denominator per job
-        elif self.fuzzyMode == 2:
-            job_required_counts = np.count_nonzero(self.jobs[:,:,0], axis=1)
-        
+        job_required_counts = np.count_nonzero(self.jobs, axis=1)  # denominator per job
         if job_required_counts.size == 0 or not np.any(job_required_counts):
             return 0
         
@@ -474,18 +474,13 @@ class Dataset:
         # - where job requires a skill (job_s > 0): min(learner_s, job_s) / job_s
         # - where job_s == 0: leave 0 (no contribution)
         job_req = self.jobs  # shape: [J, S]
-        if self.fuzzyMode < 2:
-            required_mask = job_req > 0  # shape: [J, S]
-            per_skill_fraction = np.divide(
-                np.minimum(learner, job_req),  # broadcasts learner [S] over [J,S]
-                job_req,
-                out=np.zeros_like(job_req, dtype=float),
-                where=required_mask
-            )  # values in [0, 1], shape: [J, S]
-        elif self.fuzzyMode == 2:
-            required_mask = job_req[:,:,0] > 0  # shape: [J, S]
-            per_skill_fraction = f2A.fuzzyRequirementFractionalMatch(np.expand_dims(learner, axis=0), job_req)
-            per_skill_fraction[~required_mask] = 0  # values in [0, 1], shape: [J, S]
+        required_mask = job_req > 0  # shape: [J, S]
+        per_skill_fraction = np.divide(
+            np.minimum(learner, job_req),  # broadcasts learner [S] over [J,S]
+            job_req,
+            out=np.zeros_like(job_req, dtype=float),
+            where=required_mask
+        )  # values in [0, 1], shape: [J, S]
             
         # Average across required skills for each job
         per_job_sum = per_skill_fraction.sum(axis=1)  # shape: [J]
@@ -499,64 +494,6 @@ class Dataset:
         # Count jobs meeting the threshold
         nb_applicable_jobs = int(np.sum(per_job_match >= threshold))
         return nb_applicable_jobs
-
-    # SEEM NOT TO BE USED ANYWHERE
-    def get_avg_applicable_jobs(self, threshold, jobs = None):
-        """Get the average number of applicable jobs for all the learners
-
-        Args:
-            threshold (float): the threshold for the matching
-
-        Returns:
-            float: the average number of applicable jobs
-        """
-        if jobs is None:
-            jobs = self.jobs
-        avg_applicable_jobs = 0
-        for learner in self.learners:
-            avg_applicable_jobs += self.get_nb_applicable_jobs(learner, threshold, jobs=jobs)
-        avg_applicable_jobs /= len(self.learners)
-        return avg_applicable_jobs
-
-    # SEEM NOT TO BE USED ANYWHERE APART FROM AVG WHICH IS ALSO NOT USED ANYWHERE
-    def get_learner_attractiveness(self, learner):
-        """Calculate a learner's attractiveness in the job market.
-
-        This function measures how many jobs require at least one of the
-        learner's current skills. It provides a basic measure of the learner's
-        marketability based on their current skill set.
-
-        Args:
-            learner (np.ndarray): Learner's skill vector where 1 indicates
-                                possession of a skill and 0 indicates absence.
-
-        Returns:
-            int: Number of jobs that require at least one of the learner's skills.
-        """
-        attractiveness = 0
-        skills = np.nonzero(learner)[0]
-
-        for skill in skills:
-            if skill in self.jobs_inverted_index:
-                attractiveness += len(self.jobs_inverted_index[skill])
-        return attractiveness
-
-    # SEEM NOT TO BE USED ANYWHERE
-    def get_avg_learner_attractiveness(self):
-        """Calculate the average attractiveness across all learners.
-
-        This function provides a measure of the overall marketability of
-        the learner population based on their current skill sets.
-
-        Returns:
-            float: The average number of jobs that require at least one
-                  of each learner's skills.
-        """
-        attractiveness = 0
-        for learner in self.learners:
-            attractiveness += self.get_learner_attractiveness(learner)
-        attractiveness /= len(self.learners)
-        return attractiveness
 
     # NOT USED IN UIR
     def get_learner_missing_skills(self, learner: np.ndarray, job_id: int, jobs: np.ndarray = None) -> np.ndarray:

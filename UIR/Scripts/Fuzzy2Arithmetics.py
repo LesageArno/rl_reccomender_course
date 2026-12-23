@@ -15,7 +15,7 @@ def scalarToRamp(m:float) -> np.ndarray[float]:
     """
     return np.full(2, m)
 
-def scalarToTriangle(m:float) -> np.ndarray[float]:
+def scalarToTriangle(m:float, bsp_shape:bool = False) -> np.ndarray[float]:
     """Transform any real scalar `m` into a zero-dispersion triangle `<m,0,0>`
 
     Args:
@@ -24,9 +24,10 @@ def scalarToTriangle(m:float) -> np.ndarray[float]:
     Returns:
         np.ndarray[float]: The triangle representation of the real scalar
     """
-    return np.array([m,0,0])
+    ret = np.array([m,0,0])
+    return ret if not bsp_shape else np.expand_dims(np.expand_dims(ret, axis=0), axis=0)
 
-def rampToTriangle(ramp:np.ndarray[float]) -> np.ndarray[float]:
+def rampToTriangle(ramp:np.ndarray[float], bsp_shape:bool = False) -> np.ndarray[float]:
     """Transform a ramp `<er, cr>` (batch allowed) into a triangle `<er, er-cr, 0>`.
     Where `er` is the expertise of the ramp and cr the expertise of the left confidence (in absolute term, not in dispersion).
 
@@ -36,10 +37,15 @@ def rampToTriangle(ramp:np.ndarray[float]) -> np.ndarray[float]:
     Returns:
         np.ndarray[float]: An array of shape `(b,3)`, triangle representation of the ramp.
     """
-    Er, Cr = ramp.T
-    return np.column_stack((Er, Er-Cr, 0))
+    if not bsp_shape:
+        Er, Cr = ramp.T
+    else:
+        Er, Cr = np.einsum("bsp->pbs", ramp)
+    
+    # We use einsum so that if we have batch (#J) of b triangle, then we can make the end transpose properly
+    return np.stack((Er, Er-Cr, np.zeros_like(Er)), axis=-1)
 
-def triangleToRamp(triangle:np.ndarray[float], inverted:bool = False) -> np.ndarray[float]:
+def triangleToRamp(triangle:np.ndarray[float], inverted:bool = False, bsp_shape:bool = False) -> np.ndarray[float]:
     """Function to transform a triangle (or multiple) into a ramp (or inverted ramp if requested). Conceptually you can imagine passing a dispersion to infinity to produce a ramp. 
 
     Args:
@@ -50,14 +56,14 @@ def triangleToRamp(triangle:np.ndarray[float], inverted:bool = False) -> np.ndar
         np.ndarray[float]: A set of ramp of shape `(#T,2)`
     """
     # Get the triangle
-    ET, CLT, CRT = triangle.T
+    ET, CLT, CRT = triangle.T if not bsp_shape else np.einsum("bsp->pbs", triangle)
     
     # Produce the ramp (invert if necessary)
     if not inverted:
-        return np.column_stack((ET, ET-CLT))
-    return np.column_stack((ET, ET+CRT))   
+        return np.stack((ET, ET-CLT), axis=-1)
+    return np.stack((ET, ET+CRT), axis=-1)   
         
-def triangleAdd(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def triangleAdd(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False,False)) -> np.ndarray[float]:
     """Add two triangles together (batch allowed).
     Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Addition of `t1 + t2` is defined as: `<e1+e2, cl1+cl2, cr1+cr2>`.
     Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
@@ -71,14 +77,14 @@ def triangleAdd(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
     """
     # Transform input into triangle if necessary
     if isinstance(t1, (float,int)):
-        t1 = scalarToTriangle(t1)
+        t1 = scalarToTriangle(t1, bsp_shape[0])
     if isinstance(t2, (float,int)):
-        t2 = scalarToTriangle(t2)
+        t2 = scalarToTriangle(t2, bsp_shape[1])
         
     # Compute result and return
     return t1 + t2
 
-def triangleSub(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def triangleSub(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False,False)) -> np.ndarray[float]:
     """Subtract two triangles together (batch allowed).
     Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Subtraction of `t1 - t2` is defined as: `<e1-e2, cl1+cr2, cr1+cl2>`.
     Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
@@ -92,16 +98,17 @@ def triangleSub(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
     """
     # Transform input into triangle if necessary
     if isinstance(t1, (float,int)):
-        t1 = scalarToTriangle(t1)
+        t1 = scalarToTriangle(t1, bsp_shape[0])
     if isinstance(t2, (float,int)):
-        t2 = scalarToTriangle(t2)
+        t2 = scalarToTriangle(t2, bsp_shape[1])
         
     # Compute results and return
-    E1, CL1, CR1 = t1.T
-    E2, CL2, CR2 = t2.T
-    return np.column_stack((E1-E2, CL1+CR2, CR1+CL2))
+    E1, CL1, CR1 = t1.T if not bsp_shape[0] else np.einsum("bsp->pbs", t1)
+    E2, CL2, CR2 = t2.T if not bsp_shape[1] else np.einsum("bsp->pbs", t2)
+    
+    return np.stack((E1-E2, CL1+CR2, CR1+CL2), axis=-1)
 
-def triangleMul(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def triangleMul(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False,False)) -> np.ndarray[float]:
     """Multiply two triangles together (batch allowed).
     Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Let `v = {(e1-cl1)*(e2-cl2), (e1-cl1)*(e2+cr2), (e1+cr1)*(e2-cl2), (e1+cr1)*(e2+cr2)}`, then the 
     multiplication of `t1 * t2` is defined as: `<e1*e2, e1*e2-min(v), max(v)-e1*e2>`.
@@ -116,16 +123,16 @@ def triangleMul(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
     """
     # Transform input into triangle if necessary
     if isinstance(t1, (float,int)):
-        t1 = scalarToTriangle(t1)
+        t1 = scalarToTriangle(t1, bsp_shape[0])
     if isinstance(t2, (float,int)):
-        t2 = scalarToTriangle(t2)
+        t2 = scalarToTriangle(t2, bsp_shape[1])
     
     # Get first triangle and compute absolute values
-    E1, CL1, CR1 = t1.T
+    E1, CL1, CR1 = t1.T if not bsp_shape[0] else np.einsum("bsp->pbs", t1)
     L1, R1 = E1 - CL1, E1 + CR1 
     
     # Get second triangle and compute absolute values
-    E2, CL2, CR2 = t2.T
+    E2, CL2, CR2 = t2.T if not bsp_shape[1] else np.einsum("bsp->pbs", t2)
     L2, R2 = E2 - CL2, E2 + CR2
     
     # Compute nu
@@ -137,9 +144,9 @@ def triangleMul(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
     EMUL = E1*E2 
     
     # Make the multiplication
-    return np.column_stack((EMUL, EMUL-numin, numax-EMUL))
+    return np.stack((EMUL, EMUL-numin, numax-EMUL), axis=-1)
 
-def triangleDiv(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def triangleDiv(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False, False)) -> np.ndarray[float]:
     """Divide two triangles together (batch allowed).
     Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Let `v = {(e1-cl1)/(e2-cl2), (e1-cl1)/(e2+cr2), (e1+cr1)/(e2-cl2), (e1+cr1)/(e2+cr2)}`, then the 
     division of `t1 / t2` is defined as: `<e1/e2, e1/e2-min(v), max(v)-e1/e2>`.
@@ -159,16 +166,16 @@ def triangleDiv(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
     """
     # Transform input into triangle if necessary
     if isinstance(t1, (float,int)):
-        t1 = scalarToTriangle(t1)
+        t1 = scalarToTriangle(t1, bsp_shape[0])
     if isinstance(t2, (float,int)):
-        t2 = scalarToTriangle(t2)
+        t2 = scalarToTriangle(t2, bsp_shape[1])
     
     # Get first triangle and compute absolute values
-    E1, CL1, CR1 = t1.T
+    E1, CL1, CR1 = t1.T if not bsp_shape[0] else np.einsum("bsp->pbs", t1)
     L1, R1 = E1 - CL1, E1 + CR1 
     
     # Get second triangle and compute absolute values
-    E2, CL2, CR2 = t2.T
+    E2, CL2, CR2 = t2.T if not bsp_shape[1] else np.einsum("bsp->pbs", t2)
     L2, R2 = E2 - CL2, E2 + CR2
     
     # Get the mask of zero divisor
@@ -211,9 +218,9 @@ def triangleDiv(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.nd
         CRDRet = np.where(CLD < 0, np.maximum(CRD, np.abs(CLD)), CRDRet)
         
     # Return the triangles
-    return np.column_stack((EDIV, CLDRet, CRDRet))
+    return np.stack((EDIV, CLDRet, CRDRet), axis=-1)
 
-def triangleUnion(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def triangleUnion(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False, False)) -> np.ndarray[float]:
     """Make the union of two triangle (batch allowed).
     Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Union of `t1 U t2` is defined as: `<max(e1,e2), max(e1,e2)-max(e1-cl1,e2-cl2), max(e1+cr1,e2+cr2)-max(e1,e2)>`.
     Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
@@ -227,25 +234,25 @@ def triangleUnion(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.
     """
     # Transform input into triangle if necessary
     if isinstance(t1, (float,int)):
-        t1 = scalarToTriangle(t1)
+        t1 = scalarToTriangle(t1, bsp_shape[0])
     if isinstance(t2, (float,int)):
-        t2 = scalarToTriangle(t2)
+        t2 = scalarToTriangle(t2, bsp_shape[1])
     
     # Get first triangle and compute absolute values
-    E1, CL1, CR1 = t1.T
+    E1, CL1, CR1 = t1.T if not bsp_shape[0] else np.einsum("bsp->pbs", t1)
     L1, R1 = E1 - CL1, E1 + CR1 
         
     # Get second triangle and compute absolute values
-    E2, CL2, CR2 = t2.T
+    E2, CL2, CR2 = t2.T if not bsp_shape[1] else np.einsum("bsp->pbs", t2)
     L2, R2 = E2 - CL2, E2 + CR2
     
     # Get new expertise and triangle bounds
     ED, LD, RD = np.maximum(E1,E2), np.maximum(L1,L2), np.maximum(R1,R2)
     
     # Compute union and return results
-    return np.column_stack((ED, ED-LD, RD-ED))
+    return np.stack((ED, ED-LD, RD-ED), axis=-1)
     
-def triangleDelta(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def triangleDelta(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False,False)) -> np.ndarray[float]:
     """Make the Delta between two triangle (batch allowed).
     Let `t1 = <e1, cl1, cr1>`, `t2 = <e2, cl2, cr2>`. Delta of `Delta(t1,t2)` is defined as: `Union(0, t1-t2)`. (Note that this is actually Lukaciewiecz intersection)
     Where `cli` is the dispersion to the left, `cri` to the right and `ei` the main expertise.
@@ -259,14 +266,14 @@ def triangleDelta(t1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.
     """ 
     # Transform input into triangle if necessary
     if isinstance(t1, (float,int)):
-        t1 = scalarToTriangle(t1)
+        t1 = scalarToTriangle(t1, bsp_shape[0])
     if isinstance(t2, (float,int)):
-        t2 = scalarToTriangle(t2)
+        t2 = scalarToTriangle(t2, bsp_shape[1])
     
     # Compute the delta as the union between 0 and the subtraction of the triangle t1 and t2
-    return triangleUnion(0, triangleSub(t1,t2))
+    return triangleUnion(0, triangleSub(t1,t2,bsp_shape),bsp_shape)
     
-def rampTriangleDelta(r1:np.ndarray[float]|float, t2:np.ndarray[float]|float) -> np.ndarray[float]:
+def rampTriangleDelta(r1:np.ndarray[float]|float, t2:np.ndarray[float]|float, bsp_shape:tuple[bool,bool] = (False,False)) -> np.ndarray[float]:
     """Make the Delta between a ramp (first) and a triangle (batch allowed).
     Let `r1 = <er, cr>`, `t2 = <e2, cl2, cr2>`. Delta of `Delta(r1,t2)` is defined as: `Union(0, t1-t2)`. (Note that this is actually Lukaciewiecz intersection)
     Where `cl2` is the dispersion to the left of the triangle, `cri` to the right and `ei` the main expertise.
@@ -286,10 +293,10 @@ def rampTriangleDelta(r1:np.ndarray[float]|float, t2:np.ndarray[float]|float) ->
         t2 = scalarToTriangle(t2)
     
     # Transform the ramp into triangle, then compute the delta
-    t1 = rampToTriangle(r1)
-    return triangleDelta(t1, t2)
+    t1 = rampToTriangle(r1, bsp_shape[0])
+    return triangleDelta(t1, t2, bsp_shape)
 
-def mirror01Triangle(triangle:np.ndarray[float]) -> np.ndarray[float]:
+def mirror01Triangle(triangle:np.ndarray[float], bsp_shape:bool = False) -> np.ndarray[float]:
     """Take triangles between 0 and 1 and mirror them wrt the segment (i.e. 0 becomes 1, 1 becomes 0, e becomes 1-e, clt -> crt, crt-clt). 
 
     Args:
@@ -299,7 +306,11 @@ def mirror01Triangle(triangle:np.ndarray[float]) -> np.ndarray[float]:
         np.ndarray[float]: An array of mirror triangle of shape `(#T, 3)`
     """
     # Get the triangles
-    ET, CLT, CRT = triangle.T
+    if not bsp_shape:
+        ET, CLT, CRT = triangle.T
+    else:
+        ET, CLT, CRT = np.einsum("bsp->pbs", triangle)
+    
     
     # Check that the the mirror is happening on the right segment, otherwise the mirror is different
     assert 0 <= np.max(ET) <= 1
@@ -308,7 +319,7 @@ def mirror01Triangle(triangle:np.ndarray[float]) -> np.ndarray[float]:
     assert np.all(ET+CRT <= 1)
     
     # Perform mirroring on 0-1 subset 
-    return np.column_stack((1-ET, CRT, CLT))
+    return np.stack((1-ET, CRT, CLT), axis=-1)
 
 def mirror01Ramp(ramp:np.ndarray[float]) -> np.ndarray[float]:
     """Take ramps between 0 and 1 and mirror them wrt the segment (i.e. 0 becomes 1, 1 becomes 0, e becomes 1-e, cr becomes 1-cr).
@@ -350,7 +361,7 @@ def inclusionDegree(learner: np.ndarray[float], jobs: np.ndarray[float]) -> np.n
     Xp = (clp + crp) / 2
 
     # Initialise the object to return
-    out = np.empty((max(ep.shape[0], er.shape[0]), er.shape[1]), dtype=float)
+    out = np.zeros((max(ep.shape[0], er.shape[0]), er.shape[1]), dtype=float)
     
     # Initialise some operations to avoid recomputing
     left = ep - clp
@@ -398,16 +409,18 @@ def inclusionDegree(learner: np.ndarray[float], jobs: np.ndarray[float]) -> np.n
 
     # Do not perform computation if no step case exists
     if np.any(fullStepMask):
-        ## Compute provider OUT and provider IN subcase masks
+        ## Compute provider OUT, provider equal without right dispersion and provider IN subcase masks
         outProviderMask = fullStepMask & (ep <= er)
+        equalProviderDegenerateRightMask = fullStepMask & (ep==er) & (crp==0)
         inProviderMask = fullStepMask & (ep > er)
 
         # Initialise the results
         integral = np.zeros_like(out)
 
-        # OUT case, then IN case
+        # OUT case, Equal without right dispersion, then IN case
         with np.errstate(divide="ignore", invalid="ignore"):
             integral[outProviderMask] = ((right - ix2) * P2(ix2) / 2)[outProviderMask]
+            integral[equalProviderDegenerateRightMask] = 0
             integral[inProviderMask] = ((P1(ix1) * (ep - ix1) + right - ix1) / 2)[inProviderMask]
 
         # Compute the inclusion
@@ -454,7 +467,7 @@ def inclusionDegree(learner: np.ndarray[float], jobs: np.ndarray[float]) -> np.n
     return out
 
 # VERIFIED
-def minimumInclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float], inverted:bool = False) -> np.ndarray[float]:
+def minimumInclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float], inverted:bool = False, bsp_shape:bool = False) -> np.ndarray[float]:
     """Compute the minimum inclusion degree for a learner wrt a set of jobs and each skill.
 
     Args:
@@ -466,11 +479,11 @@ def minimumInclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float], in
         np.ndarray[float]: An array of shape (#J) giving the minimum inclusion degree for each job.
     """
     if not inverted:
-        return InclusionDegree(learner, jobs).min(axis=1)
-    return InvertedInclusionDegree(learner, jobs).min(axis=1)
+        return inclusionDegree(learner, jobs).min(axis=1)
+    return invertedInclusionDegree(learner, jobs, bsp_shape).min(axis=1)
 
 # VERIFIED (Work because the mirrors transfers the problems into simple InclusionDegree and ensure equivalent results.)
-def invertedInclusionDegree(learner: np.ndarray[float], providers: np.ndarray[float]) -> np.ndarray[float]:
+def invertedInclusionDegree(learner: np.ndarray[float], providers: np.ndarray[float], bsp_shape:bool = False) -> np.ndarray[float]:
     """Inclusion degree with mirrored triangle and mirrored ramps. (Provider)
 
     Args:
@@ -480,10 +493,10 @@ def invertedInclusionDegree(learner: np.ndarray[float], providers: np.ndarray[fl
     Returns:
         np.ndarray[float]: Inclusion degree of learner with provider.
     """
-    return InclusionDegree(mirror01Triangle(learner), mirror01Ramp(providers))
+    return inclusionDegree(mirror01Triangle(learner, bsp_shape), mirror01Ramp(providers))
 
 # VERIFIED
-def triangleCentroidDefuzzification(triangle:np.ndarray[float]) -> np.ndarray[float]:
+def triangleCentroidDefuzzification(triangle:np.ndarray[float], bsp_shape:bool = False) -> np.ndarray[float]:
     """Take triangle as input and return the centroid defuzzification
 
     Args:
@@ -493,7 +506,7 @@ def triangleCentroidDefuzzification(triangle:np.ndarray[float]) -> np.ndarray[fl
         np.ndarray[float]: The centroid of those triangle `(#T,1)`
     """
     # Get the triangle
-    ET, CLT, CRT = triangle.T
+    ET, CLT, CRT = triangle.T if not bsp_shape else np.einsum("bsp->pbs", triangle)
     
     # Return the centroid from the absolute positions
     return (3*ET - CLT + CRT)/3
@@ -515,7 +528,7 @@ def _nb_P2(x:float, ep:float, crp:float) -> float:
 
 # Not used in the current implementation
 @njit(cache=True)
-def _nb_InclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float]) -> np.ndarray[float]:
+def _nb_inclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float]) -> np.ndarray[float]:
     # Retrieve shapes
     J = jobs.shape[0]
     L = learner.shape[0]
@@ -566,6 +579,10 @@ def _nb_InclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float]) -> np
             if cr == er:
                 # OUT CASE
                 if ep <= er:
+                    # Equality + no right provider dispersion case
+                    if crp == 0 and ep == er:
+                        out[n, s] = 0
+                        continue
                     ix2 = (crp*er - cr*ep + ep*er) / (crp - cr + er)
                     integral = ((right - ix2) * _nb_P2(ix2, ep, crp)) / 2
                 # IN CASE
@@ -599,12 +616,12 @@ def _nb_InclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float]) -> np
 
 # Not used in the current implementation
 @njit(cache=True)
-def _nb_InvertedInclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float]) -> np.ndarray[float]:
+def _nb_invertedInclusionDegree(learner:np.ndarray[float], jobs:np.ndarray[float]) -> np.ndarray[float]:
     invertedLearner = np.empty_like(learner)
     invertedLearner[:,:,0] = 1 - learner[:,:,0]
     invertedLearner[:,:,1] = learner[:,:,2]
     invertedLearner[:,:,2] = learner[:,:,1]
-    return _nb_InclusionDegree(invertedLearner, 1-jobs)
+    return _nb_inclusionDegree(invertedLearner, 1-jobs)
 
 class TriangleTestManager:
     testsCompletion = {}

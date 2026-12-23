@@ -517,6 +517,7 @@ class CourseRecEnv(gym.Env):
             # If all proportions are declared, then proceed as following
             else:
                 # Take random learner syntheticTrainingProportion of the time, a random real user the remaining part of the time
+                # Note : When random is selected, agentIndex remains None, allowing for on the fly preference
                 if self.dataset.rng.random() < self.dataset.syntheticTrainingProportion: 
                     self._agent_skills = self.get_random_learner()
                 else:
@@ -658,7 +659,7 @@ class CourseRecEnv(gym.Env):
         if self.fuzzyMode < 2:
             cons_skills = np.maximum(learner, course[1])
         elif self.fuzzyMode == 2:
-            cons_skills = f2A.TriangleUnion(course[1], learner)
+            cons_skills = np.expand_dims(f2A.triangleUnion(course[1], learner), axis=0)
         
         # Initialize Nr and Nm
         Nr = 0  # total deficit reduction across unachievable jobs
@@ -700,22 +701,19 @@ class CourseRecEnv(gym.Env):
         
         elif self.fuzzyMode == 2:
             # Delta for each jobs and skills
-            missingBefore = f2A.DeltaRampTriangle(self.jobs_goal, learner)
-            missingAfter = f2A.DeltaRampTriangle(self.jobs_goal, cons_skills)
+            missingBefore = f2A.rampTriangleDelta(self.jobs_goal, np.expand_dims(learner, axis=0), bsp_shape=(True,True))
+            missingAfter = f2A.rampTriangleDelta(self.jobs_goal, cons_skills, bsp_shape=(True,True))
             
             # Missing component for each skill and jobs + aggregation
             NmTg = missingAfter.sum(axis=1)
             Nm = NmTg.sum(axis=0)
             
             # Useful component for each skill and jobs + aggregation
-            NrTg = np.empty_like(NmTg)
-            mba1 = missingBefore.sum(axis=1)
-            NrTg[:,0] = mba1[:,0] - NmTg[:,0]
-            NrTg[:,1:] = NmTg[:,1:] + mba1[:,1:]
-            Nr = NrTg.sum(axis=0)
+            mb = missingBefore.sum(axis=1)
+            Nr = f2A.triangleSub(mb.sum(axis=0), Nm)
             
             # Compute unnecessary content
-            unnecessaryAfter = f2A.DeltaTriangleTriangle(course[1], missingBefore)
+            unnecessaryAfter = f2A.triangleDelta(np.expand_dims(course[1], axis=0), missingBefore, bsp_shape=(True,True))
             NnrTg = unnecessaryAfter.sum(axis=1)
             Nnr = NnrTg.sum(axis=0)
             
@@ -847,26 +845,18 @@ class CourseRecEnv(gym.Env):
         if self.fuzzyMode < 2:
             required_fraction = np.minimum(learner, self._req_skills) / self._req_safe
             required_fraction[~self._req_has] = 0.0  # ignore non-required skills
-        elif self.fuzzyMode == 2:
-            if self.config.get("use_numba", True):
-                #required_fraction = f2A._nb_InclusionDegree(np.expand_dims(learner, axis=0), self._req_skills[:,:,:2])
-                required_fraction = f2A._nb_fuzzyRequirementFractionalMatch(np.expand_dims(learner, axis=0), self._req_skills[:,:,:2])
-            else:
-                #required_fraction = f2A.InclusionDegree(np.expand_dims(learner, axis=0), self._req_skills[:,:,:2])
-                required_fraction = f2A.fuzzyRequirementFractionalMatch(np.expand_dims(learner, axis=0), self._req_skills[:,:,:2])
-            required_fraction[~self._req_has[:,:,0]] = 0.0
-        
-        # Aggregate to average matching per course
-        required_sum = required_fraction.sum(axis=1)
-        #required_count = self._req_has.sum(axis=1)
-        if self.fuzzyMode < 2:
+            # Aggregate to average matching per course
+            required_sum = required_fraction.sum(axis=1)
+            #required_count = self._req_has.sum(axis=1)
             required_matching = np.divide(required_sum, self._req_count, out=np.ones_like(required_sum), where=(self._req_count > 0))
             # If no prerequisites, matching = 1.0 (course always valid in that regard)
             required_matching[self._req_count == 0] = 1.0
-        elif self.fuzzyMode == 2:
-            required_matching = np.divide(required_sum, self._req_count[:,0], out=np.ones_like(required_sum), where=(self._req_count[:,0] > 0))
-            required_matching[self._req_count[:,0] == 0] = 1.0
             
+        elif self.fuzzyMode == 2:
+            if self.config.get("use_numba", True):
+                required_matching = f2A._nb_inclusionDegree(np.expand_dims(learner, axis=0), self._req_skills[:,:,:2]).min(axis=1)
+            else:
+                required_matching = f2A.minimumInclusionDegree(np.expand_dims(learner, axis=0), self._req_skills[:,:,:2], bsp_shape=True)
 
         # === PROVIDED SKILLS MATCHING ===
         #provided_skills = self.dataset.courses[:, 1, :].astype(float)
@@ -877,24 +867,17 @@ class CourseRecEnv(gym.Env):
         if self.fuzzyMode < 2:
             provided_fraction = np.minimum(learner, self._prov_skills) / self._prov_safe
             provided_fraction[~self._prov_has] = 0.0
-        elif self.fuzzyMode == 2:
-            if self.config.get("use_numba", True):
-                #provided_fraction = f2A._nb_InvertedInclusionDegree(self._prov_skills, f2A.TrianglesToRamps(learner, inverted=True))
-                provided_fraction = f2A._nb_fuzzyProvideFractionalMatch(f2A.TrianglesToRamps(learner, inverted=True), self._prov_skills)
-            else:
-                #provided_fraction = f2A.InvertedInclusionDegree(self._prov_skills, f2A.TrianglesToRamps(learner, inverted=True))
-                provided_fraction = f2A.fuzzyProvideFractionalMatch(f2A.TrianglesToRamps(learner, inverted=True), self._prov_skills)
-            provided_fraction[~self._prov_has[:,:,0]] = 0.0            
-        provided_sum = provided_fraction.sum(axis=1)
-        #provided_count = has_provided.sum(axis=1)
-        if self.fuzzyMode < 2:
+            provided_sum = provided_fraction.sum(axis=1)
+            #provided_count = has_provided.sum(axis=1)
             provided_matching = np.divide(provided_sum, self._prov_count, out=np.zeros_like(provided_sum), where=(self._prov_count > 0))
             # If no provided skills, treat as 0.0
             provided_matching[self._prov_count == 0] = 0.0
+        
         elif self.fuzzyMode == 2:
-            provided_matching = np.divide(provided_sum, self._prov_count[:,0], out=np.zeros_like(provided_sum), where=(self._prov_count[:,0] > 0))
-            # If no provided skills, treat as 0.0
-            provided_matching[self._prov_count[:,0] == 0] = 0.0
+            if self.config.get("use_numba", True):
+                provided_matching = f2A._nb_invertedInclusionDegree(self._prov_skills, np.expand_dims(f2A.triangleToRamp(learner), axis=0)).min(axis=1) #No inversion for learner is normal here, numba handle it itself
+            else:
+                provided_matching = f2A.minimumInclusionDegree(self._prov_skills, np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0), inverted=True, bsp_shape=True)
             
         # === VALIDITY RULE ===
         if self.fuzzyMode < 2:
@@ -952,28 +935,18 @@ class CourseRecEnv(gym.Env):
             # See Get Action Masks for details on this part of the code
             ## Provided
             if self.config.get("use_numba", True):
-                #provided_fraction = f2A._nb_InvertedInclusionDegree(np.expand_dims(course[1], axis=0), f2A.TrianglesToRamps(learner, inverted=True))
-                provided_fraction = f2A.fuzzyProvideFractionalMatch(f2A.TrianglesToRamps(learner, inverted=True), np.expand_dims(course[1], axis=0))
+                provided_matching = f2A._nb_invertedInclusionDegree(np.expand_dims(course[1], axis=0), np.expand_dims(f2A.triangleToRamp(learner), axis=0)).min(axis=1) #No inversion for learner is normal here, numba handle it itself
             else:
-                #provided_fraction = f2A.InvertedInclusionDegree(np.expand_dims(course[1], axis=0), f2A.TrianglesToRamps(learner, inverted=True))[0]
-                provided_fraction = f2A.fuzzyProvideFractionalMatch(f2A.TrianglesToRamps(learner, inverted=True), np.expand_dims(course[1], axis=0))
-            provided_fraction[0, ~self._prov_has[action,:,0]] = 0.0
-            provided_sum = provided_fraction.sum(axis=1)
-            provided_matching = np.divide(provided_sum, self._prov_count[action,0], out=np.zeros_like(provided_sum), where=(self._prov_count[action,0] > 0))            
-            provided_matching[self._prov_count[action,0] == 0] = 0.0
+                provided_matching = f2A.minimumInclusionDegree(np.expand_dims(course[1], axis=0), np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0))
             provided_matching = provided_matching[0]
             
             ## Required
             # Actually, using numba here is slower
             #required_fraction = f2A.InclusionDegree(np.expand_dims(learner, axis=0), np.expand_dims(course[0,:,:2], axis=0))[0]
             if self.config.get("use_numba", True):
-                required_fraction = f2A._nb_fuzzyRequirementFractionalMatch(np.expand_dims(learner, axis=0), np.expand_dims(course[0,:,:2], axis=0))
+                required_matching = f2A._nb_inclusionDegree(np.expand_dims(learner, axis=0), np.expand_dims(course[0,:,:2], axis=0)).min(axis=1)
             else:
-                required_fraction = f2A.fuzzyRequirementFractionalMatch(np.expand_dims(learner, axis=0), np.expand_dims(course[0,:,:2], axis=0))
-            required_fraction[0, ~self._req_has[action,:,0]] = 0
-            required_sum = required_fraction.sum(axis=1)
-            required_matching = np.divide(required_sum, self._req_count[action,0], out=np.ones_like(required_sum), where=(self._req_count[action,0] > 0))
-            required_matching[self._req_count[action,0] == 0] = 1.0
+                required_matching = f2A.minimumInclusionDegree(np.expand_dims(learner, axis=0), np.expand_dims(course[0,:,:2], axis=0))
             required_matching = required_matching[0]
         
         if (
@@ -1298,8 +1271,6 @@ def _calc_metrics_deficit_numba(learner: np.ndarray,
 
     # --- iterate over all jobs ---
     for j in range(num_jobs):
-        denom_before = 0.0
-        denom_after = 0.0
         missing_before = np.zeros(num_skills)
         missing_after = np.zeros(num_skills)
         has_deficit = False
@@ -1404,26 +1375,26 @@ def _calc_metrics_threshold_mastery_numba(
 # ATTRIBUTES DEPENDENCIES: None
 @njit(cache=True, inline="always")
 def _fuzzyII_RampTriangle_Delta_numba(ramp:np.ndarray, triangle:np.ndarray, out:np.ndarray) -> None:
+    # Retrieve triangle
     ep, clp, crp = triangle
     er, cr = ramp
 
-    # Computation
-    x1 = max(er-ep-crp, 0.0)
-    x2 = max(er-ep, 0.0)
-    x3 = max(cr-ep+clp, 0.0)
-
-    # Sort
-    if x1 > x2:
-        x1, x2 = x2, x1
-    if x2 > x3:
-        x2, x3 = x3, x2
-    if x1 > x2:
-        x1, x2 = x2, x1
-
+    # Get R1-T2
+    E_minus = er-ep
+    clp_minus = (er-cr)+crp
+    crp_minus = clp
+    L_minus = E_minus-clp_minus
+    R_minus = E_minus+crp_minus
+    
+    # Compute delta as Union(R1-T2, 0)
+    ed = max(0.0, E_minus)
+    cld = ed - max(0.0, L_minus)
+    crd = max(0.0, R_minus) - ed
+    
     # Allocation
-    out[0] = x2
-    out[1] = x2-x1
-    out[2] = x3-x2
+    out[0] = ed
+    out[1] = cld
+    out[2] = crd
 
 # VERIFIED (dependencies: None)
 # ATTRIBUTES DEPENDENCIES: None
@@ -1432,20 +1403,20 @@ def _fuzzyII_TriangleTriangle_Delta_numba(t1:np.ndarray, t2:np.ndarray, out:np.n
     ep1, clp1, crp1 = t1
     ep2, clp2, crp2 = t2
     
-    x1 = max(0, ep1+crp1-ep2-crp2)
-    x2 = max(0, ep1-ep2)
-    x3 = max(0, ep1-clp1-ep2+clp2)
+    # Get the subtraction
+    E_minus = ep1-ep2
+    cld_minus = clp1 + crp2
+    crd_minus = crp1 + clp2
+    L_minus = E_minus - cld_minus
+    R_minus = E_minus + crd_minus
     
-    # Manual sort
-    if x1 > x2:
-        x1, x2 = x2, x1
-    if x2 > x3:
-        x2, x3 = x3, x2
-    if x1 > x2:
-        x1, x2 = x2, x1
+    # Get the union
+    ed = max(0.0, E_minus)
+    cld = ed - max(0.0, L_minus)
+    crd = max(0.0, R_minus) - ed
     
     # Reconstruct Triangle
-    out[0], out[1], out[2]  = x2, x2-x1, x3-x2
+    out[0], out[1], out[2]  = ed, cld, crd
 
 # VERIFIED (dependencies: _fuzzyII_RampTriangle_Delta_numba, _fuzzyII_TriangleTriangle_Delta_numba)
 # COMMENT: 1 LEARNER
@@ -1456,7 +1427,7 @@ def _fuzzyII_calc_metrics_deficit_numba(learner: np.ndarray,
                                 jobs: np.ndarray) -> tuple:
     J, S, R = jobs.shape
     
-    #### CONS SKILLS, RAW UNION FOR NUMBA
+    #### CONS SKILLS, RAW UNION FOR NUMBA (VERIFIED, ok)
     cons_skills = np.empty_like(learner)
     for s in range(S): # For each skills
         # Get the data
@@ -1488,33 +1459,50 @@ def _fuzzyII_calc_metrics_deficit_numba(learner: np.ndarray,
     for j in range(J):
         for s in range(S):
             job_req = jobs[j, s] 
-            if job_req[0] > 0:
-                lv = learner[s]
-                cs = cons_skills[s]
-                _fuzzyII_RampTriangle_Delta_numba(job_req, lv, out_diff_before)
-                mb0 += out_diff_before[0]
-                mb1 += out_diff_before[1]
-                mb2 += out_diff_before[2]
-                _fuzzyII_RampTriangle_Delta_numba(job_req, cs, out_diff_after)
-                ma0 += out_diff_after[0]
-                ma1 += out_diff_after[1]
-                ma2 += out_diff_after[2]
-                _fuzzyII_TriangleTriangle_Delta_numba(course_provided[s], out_diff_before, out_diff_unnecessary)
-                mun0 += out_diff_unnecessary[0]
-                mun1 += out_diff_unnecessary[1]
-                mun2 += out_diff_unnecessary[2]
+            #if job_req[0] > 0:
+            lv = learner[s]
+            cs = cons_skills[s]
+                
+            # Delta(pre(g),L)
+            _fuzzyII_RampTriangle_Delta_numba(job_req, lv, out_diff_before)
+            mb0 += out_diff_before[0]
+            mb1 += out_diff_before[1]
+            mb2 += out_diff_before[2]
+                
+            # Delta(pre(g), Union(L,A_T))
+            _fuzzyII_RampTriangle_Delta_numba(job_req, cs, out_diff_after)
+            ma0 += out_diff_after[0]
+            ma1 += out_diff_after[1]
+            ma2 += out_diff_after[2]
+                
+            # Delta(A_T, Delta(pre(g),L))
+            _fuzzyII_TriangleTriangle_Delta_numba(course_provided[s], out_diff_before, out_diff_unnecessary)
+            mun0 += out_diff_unnecessary[0]
+            mun1 += out_diff_unnecessary[1]
+            mun2 += out_diff_unnecessary[2]
         
-        nr0 += mb0 - ma0
-        nr2 += mb2 + ma2
+        # Addition of triangle resulting from Delta(pre(g),L) for Cu(T,g)
+        nr0 += mb0
+        nr1 += mb1
+        nr2 += mb2
         
-        nm0 += ma0; nm1 += ma1; nm2 += ma2
-        nnr0 += mun0; nnr1 += mun1; nnr2 += mun2
+        # Addition of triangle from Delta(pre(g), Union(L,A_T)) Cm(T,g)
+        nm0 += ma0
+        nm1 += ma1
+        nm2 += ma2
         
+        # Addition of triangle from Delta(A_T, Delta(pre(g),L)) for Cun(T,g)
+        nnr0 += mun0
+        nnr1 += mun1
+        nnr2 += mun2
+        
+        # Reset values to use them again
         mb0 = mb1 = mb2 = 0
         ma0 = ma1 = ma2 = 0
         mun0 = mun1 = mun2 = 0
     
-    Nr[0] = nr0; Nr[1] = nr1; Nr[2] = nr2
+    # Return the triangles (we do the subtraction of Cu on the fly)
+    Nr[0] = nr0 - nm0; Nr[1] = nr1 + nm2; Nr[2] = nr2 + nm1
     Nm[0] = nm0; Nm[1] = nm1; Nm[2] = nm2
     Nnr[0] = nnr0; Nnr[1] = nnr1; Nnr[2] = nnr2
       
