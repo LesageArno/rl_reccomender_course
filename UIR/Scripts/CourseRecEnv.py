@@ -19,6 +19,9 @@ from . import helperBenchmark as hb
 from UIR.Scripts import matchings
 #from .Fuzzy.fuzzyExpertiseAwareFramework import Training as FuzzyTraining, Goals as FuzzyGoals, FuzzySkillExpertiseSet as FSES
 
+import warnings
+warnings.filterwarnings("ignore", message=r".*env\.action_masks to get variables from other wrappers is deprecated.*",)
+
 
 class CourseRecEnv(gym.Env):
     """Course Recommendation Environment for Reinforcement Learning.
@@ -540,8 +543,8 @@ class CourseRecEnv(gym.Env):
         
         # In training mode, check if the learner was generated or if the agent is real and does not need preference
         elif agentIndex is not None and self.dataset.use_external_preferences:
-            self._want = self.dataset.learners_wants[agentIndex,:]
-            self._avoid = self.dataset.learners_avoids[agentIndex,:]
+            self._want = self.dataset.learners_wants[agentIndex,:,0]
+            self._avoid = self.dataset.learners_avoids[agentIndex,:,0]
         # Otherwise generate them on the fly
         else:
             self._want = self._sample_want_random()
@@ -741,7 +744,7 @@ class CourseRecEnv(gym.Env):
         if self.fuzzyMode < 2:
             updated_skills = np.maximum(learner, course[1])
         elif self.fuzzyMode == 2:
-            updated_skills = f2A.TriangleUnion(learner, course[1])
+            updated_skills = f2A.triangleUnion(learner, course[1])
 
         # Calculate new goals (jobs applicable after learning the course)
         new_goals = self.dataset.get_nb_applicable_jobs(updated_skills, threshold=self.threshold if self.fuzzyMode < 2 else self.fuzzyThreshold, jobs=self.jobs_goal)
@@ -790,14 +793,20 @@ class CourseRecEnv(gym.Env):
         # Some sanity check
         assert total_jobs >= new_goals >= initial_goals 
 
+        # If fuzzy II, expand axis of Nr, Nm, Nnr
+        if self.fuzzyMode == 2:
+            Nr = np.expand_dims(Nr, axis=0)
+            Nm = np.expand_dims(Nm, axis=0)
+            Nnr = np.expand_dims(Nnr, axis=0)
+            
         # Calculate denominator for Nr fraction with MUIR or without
         if not MUIR:
             if self.fuzzyMode < 2:
                 denominator = Nr + Nm + (Nnr / (Nnr + 1))
             elif self.fuzzyMode == 2 and not self.earlyDefuzzification:
-                denominator = Nr + Nm + f2A.TriangleDivision(Nnr, f2A.TriangleScalarAddition(Nnr, 1))
+                denominator = f2A.triangleAdd(Nr, f2A.triangleAdd(Nm, f2A.triangleDiv(Nnr, f2A.triangleAdd(Nnr, 1))))
             elif self.fuzzyMode == 2 and self.earlyDefuzzification:
-                denominator = f2A.TriangleCentroidDefuzzification(Nr) + f2A.TriangleCentroidDefuzzification(Nm) + f2A.TriangleCentroidDefuzzification(Nnr)/(f2A.TriangleCentroidDefuzzification(Nnr)+1)
+                denominator = f2A.triangleAdd(Nr, f2A.triangleAdd(Nm, f2A.triangleDiv(Nnr, f2A.triangleCentroidDefuzzification(f2A.triangleAdd(Nnr, 1)))))
         else:
             denominator = Nr + Nm
             
@@ -806,19 +815,22 @@ class CourseRecEnv(gym.Env):
         elif self.fuzzyMode < 2:
             Nr_fraction = Nr / denominator
         elif self.fuzzyMode == 2 and not self.earlyDefuzzification:
-            Nr_fraction = f2A.TriangleDivision(Nr, denominator)
+            Nr_fraction = f2A.triangleDiv(Nr, denominator)
         elif self.fuzzyMode == 2 and self.earlyDefuzzification:
-            Nr_fraction = f2A.TriangleCentroidDefuzzification(Nr)/denominator
+            Nr_fraction = f2A.triangleDiv(Nr,f2A.triangleCentroidDefuzzification(denominator))
         
         # Calculate U(φ)
         if self.fuzzyMode < 2:
             utility = (1 / (Ga + 1)) * (E_phi + Nr_fraction)
         elif self.fuzzyMode == 2 and not self.earlyDefuzzification:
-            utility = f2A.TriangleScalarMultiplication(f2A.TriangleScalarAddition(Nr_fraction, E_phi), (1 / (Ga + 1)))
-            utility = min(1,max(0,f2A.TriangleCentroidDefuzzification(utility)))
+            utility = f2A.triangleMul(f2A.triangleAdd(Nr_fraction, E_phi), (1 / (Ga + 1)))
+            utility = min(1,max(0,f2A.triangleCentroidDefuzzification(utility)))
         elif self.fuzzyMode == 2 and self.earlyDefuzzification:
-            utility = min(1,max(0,(1 / (Ga + 1)) * (E_phi + Nr_fraction)))
-            
+            utility = (1 / (Ga + 1)) * (E_phi + Nr_fraction)
+            utility = min(1,max(0,f2A.triangleCentroidDefuzzification(utility)))
+        
+        if isinstance(utility, np.ndarray): 
+            utility = utility[0]
         return utility
 
     # VERIFIED (dependencies: f2A._nb_fuzzyRequirementFractionalMatch, f2A.fuzzyRequirementFractionalMatch, f2A.TrianglesToRamps, f2A._nb_fuzzyProvideFractionalMatch, f2A.fuzzyProvideFractionalMatch)
@@ -875,7 +887,7 @@ class CourseRecEnv(gym.Env):
         
         elif self.fuzzyMode == 2:
             if self.config.get("use_numba", True):
-                provided_matching = f2A._nb_invertedInclusionDegree(self._prov_skills, np.expand_dims(f2A.triangleToRamp(learner), axis=0)).min(axis=1) #No inversion for learner is normal here, numba handle it itself
+                provided_matching = f2A._nb_invertedInclusionDegree(self._prov_skills, np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0)).min(axis=1) #No inversion for learner is normal here, numba handle it itself
             else:
                 provided_matching = f2A.minimumInclusionDegree(self._prov_skills, np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0), inverted=True, bsp_shape=True)
             
@@ -935,9 +947,9 @@ class CourseRecEnv(gym.Env):
             # See Get Action Masks for details on this part of the code
             ## Provided
             if self.config.get("use_numba", True):
-                provided_matching = f2A._nb_invertedInclusionDegree(np.expand_dims(course[1], axis=0), np.expand_dims(f2A.triangleToRamp(learner), axis=0)).min(axis=1) #No inversion for learner is normal here, numba handle it itself
+                provided_matching = f2A._nb_invertedInclusionDegree(np.expand_dims(course[1], axis=0), np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0)).min(axis=1) #No inversion for learner is normal here, numba handle it itself
             else:
-                provided_matching = f2A.minimumInclusionDegree(np.expand_dims(course[1], axis=0), np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0))
+                provided_matching = f2A.minimumInclusionDegree(np.expand_dims(course[1], axis=0), np.expand_dims(f2A.triangleToRamp(learner, inverted=True), axis=0), inverted=True)
             provided_matching = provided_matching[0]
             
             ## Required
@@ -981,15 +993,15 @@ class CourseRecEnv(gym.Env):
                 self._agent_skills = np.maximum(self._agent_skills, course[1])  # learned_course)
                 
             elif self.fuzzyMode == 2:
-                self._agent_skills = f2A.TriangleUnion(self._agent_skills, course[1])
+                self._agent_skills = f2A.triangleUnion(self._agent_skills, course[1])
                 
             # Update preferences covered skills if any
             if self.fuzzyMode < 2:
                 improved = (self._agent_skills > learner)
                 self.covered_want |= improved & (self._want.astype(bool))
             elif self.fuzzyMode == 2:
-                # DO NOT REMOVE INVERTED INCLUSION DEGREE HERE. IT IS CORRECT USE
-                improved = f2A.InvertedInclusionDegree(np.expand_dims(learner, axis=0), f2A.TrianglesToRamps(self._agent_skills, inverted=True))[0] >= self.fuzzyThreshold
+                # Inclusion degree can be used as a fuzzy greater or equal operator...
+                improved = f2A.invertedInclusionDegree(np.expand_dims(learner, axis=0), np.expand_dims(f2A.triangleToRamp(self._agent_skills, inverted=True), axis=0))[0] >= self.fuzzyThreshold
                 self.covered_want = np.maximum(self.covered_want, np.minimum(improved, self._want))
             
             observation = self.get_obs()
@@ -1117,8 +1129,8 @@ class EvaluateCallback(BaseCallback):
                     if not use_external_preference:
                         want, avoid = self.eval_env.unwrapped._eval_want_avoid(learner, learner_idx)
                     else:
-                        want = self.eval_env.unwrapped.dataset.learners_wants[learner_idx,:]
-                        avoid = self.eval_env.unwrapped.dataset.learners_avoids[learner_idx,:]
+                        want = self.eval_env.unwrapped.dataset.learners_wants[learner_idx,:,0]
+                        avoid = self.eval_env.unwrapped.dataset.learners_avoids[learner_idx,:,0]
                     self.eval_env.reset(options={"learner": learner, "want": want, "avoid": avoid})  # Reset environment with current learner
                 else:
                     self.eval_env.reset(options={"learner": learner})  # Reset environment with current learner

@@ -8,15 +8,15 @@ mastery_levels_path: Data - Collection/Fuzzy/alt_fuzzy_mastery_levels.json    # 
 taxonomy_path: Taxonomy/taxonomy.csv                                          # Path to skill taxonomy data
 
 # Results
-results_path: UIR/resultsFuzzyII/preferences_v3_k                             # Directory for storing results_k
+results_path: UIR/debugFuzzyII/debugFuzzyIIBis_k                             # Directory for storing results_k
 
 # Parameters
 k: 2                                                                          # Number of course recommendations to generate
-seed: 41                                                                      # Random seed for reproducibility of experiments
-dataset_seed: 41                                                              # Set this seed in order not to have a variable dataset
-name_exp: altSplit50UIR80_fixed                                                      # Branch name for organizing results
+seed: 1098                                                                      # Random seed for reproducibility of experiments
+dataset_seed: 1098                                                              # Set this seed in order not to have a variable dataset
+name_exp: debugFuzzyIIBis                                                      # Branch name for organizing results
 feature: "UIR"                                                                # feature to use as reward ("Employability" or "UIR" or "EUIR")
-use_numba: false
+use_numba: true
 
 # Training and Synthetic data parameters
 trainProportion: 0.70                                                       # Proportion of the data used in training set. If 0 or unspecified, then everything is used in evaluation and the training is done on synthetic data
@@ -76,7 +76,7 @@ set_dataset_seed: true
 
 # Model Parameters
 model: ppo_mask                                                               # Reinforcement learning algorithm (dqn, ppo, a2c, ppo_mask) only ppo and ppo_mask are implemented well
-total_steps: 4000                                                             # Total training steps (normal to 500_000)
+total_steps: 10000                                                             # Total training steps (normal to 500_000)
 eval_freq: 2000                                                               # Evaluation frequency during training (normal to 2_000)
 
 # Model Configuration
