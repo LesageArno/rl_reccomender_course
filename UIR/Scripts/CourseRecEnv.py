@@ -543,8 +543,12 @@ class CourseRecEnv(gym.Env):
         
         # In training mode, check if the learner was generated or if the agent is real and does not need preference
         elif agentIndex is not None and self.dataset.use_external_preferences:
-            self._want = self.dataset.learners_wants[agentIndex,:,0]
-            self._avoid = self.dataset.learners_avoids[agentIndex,:,0]
+            if self.fuzzyMode < 2:
+                self._want = self.dataset.learners_wants[agentIndex]
+                self._avoid = self.dataset.learners_avoids[agentIndex]
+            elif self.fuzzyMode == 2: 
+                self._want = self.dataset.learners_wants[agentIndex,:,0]
+                self._avoid = self.dataset.learners_avoids[agentIndex,:,0]
         # Otherwise generate them on the fly
         else:
             self._want = self._sample_want_random()
@@ -1128,7 +1132,10 @@ class EvaluateCallback(BaseCallback):
                 if use_preference:
                     if not use_external_preference:
                         want, avoid = self.eval_env.unwrapped._eval_want_avoid(learner, learner_idx)
-                    else:
+                    elif use_external_preference and self.fuzzyMode < 2:
+                        want = self.eval_env.unwrapped.dataset.learners_wants[learner_idx]
+                        avoid = self.eval_env.unwrapped.dataset.learners_avoids[learner_idx]
+                    elif use_external_preference and self.fuzzyMode == 2:
                         want = self.eval_env.unwrapped.dataset.learners_wants[learner_idx,:,0]
                         avoid = self.eval_env.unwrapped.dataset.learners_avoids[learner_idx,:,0]
                     self.eval_env.reset(options={"learner": learner, "want": want, "avoid": avoid})  # Reset environment with current learner

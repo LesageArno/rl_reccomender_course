@@ -7,13 +7,13 @@ mastery_levels_path: Data - Collection/Fuzzy/alt_fuzzy_mastery_levels.json    # 
 taxonomy_path: Taxonomy/taxonomy.csv                                          # Path to skill taxonomy data
 
 # Results
-results_path: UIR/resultsFuzzy/preferences_v3_k                               # Directory for storing results_k
+results_path: UIR/debugFuzzyI/debugFuzzyI_k                               # Directory for storing results_k
 
 # Parameters
 k: 2                                                                          # Number of course recommendations to generate
 seed: 2028                                                                      # Random seed for reproducibility of experiments
 dataset_seed: 2028                                                             # Set this seed in order not to have a variable dataset
-name_exp: altSplit50UIR80_gamma1                                                      # Branch name for organizing results
+name_exp: debugFuzzyI                                                          # Branch name for organizing results
 feature: "UIR"                                                                # feature to use as reward ("Employability" or "UIR" or "EUIR")
 use_numba: true
 
