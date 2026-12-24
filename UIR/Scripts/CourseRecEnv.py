@@ -449,7 +449,7 @@ class CourseRecEnv(gym.Env):
 
     # VERIFIED (dependencies: None)
     # ATTRIBUTES DEPENDENCIES: _want, _avoid, jobs, fuzzyMode
-    def _build_goal_jobs_W1_hard(self):
+    def _build_goal_jobs_W1_hard(self, return_mask:bool = False):
         """
         Build goal-job mask G_a using W1-hard:
         - keep jobs that require at least one WANT skill
@@ -490,7 +490,10 @@ class CourseRecEnv(gym.Env):
             if not mask.any():
                 mask[:] = True  # last resort: use all jobs
 
-        return jobs_req[mask]
+        if not return_mask:
+            return jobs_req[mask]
+        else:
+            return mask
 
     # VERIFIED (dependencies: get_random_learner, _sample_want(avoid)_random, build_goals_jobs_W1_hard, get_obs, get_info)
     # ATTRIBUTES DEPENDENCIES: fuzzyMode, nb_skills, config [numba]

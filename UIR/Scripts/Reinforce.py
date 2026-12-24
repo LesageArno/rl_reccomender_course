@@ -1,6 +1,8 @@
 import os
 import math
 import torch
+import json
+import numpy as np
 
 from stable_baselines3 import DQN, A2C, PPO
 from sb3_contrib.common.wrappers import ActionMasker
@@ -275,7 +277,7 @@ class Reinforce:
         self.model.learn(total_timesteps=self.total_steps, 
                          callback=self.eval_callback, 
                          log_interval=10)
-
+        
         # Optionally save the trained model
         if self.config.get("save_model", False):
             save_dir = self.config.get("save_dir")
@@ -290,22 +292,62 @@ class Reinforce:
             
             print(f"[INFO] Model saved to: {save_path}")
 
-    # NOT USED ANYWHERE
+        # Show recommendation for last step
+        # Get fuzzy mode, save recommendation path and create directories
+        fuzzyMode = self.eval_callback.eval_env.unwrapped.fuzzyMode
+        results_dir = '/'.join(self.config['results_path'].split('/')[:-1])+'/rec/'+self.config['results_path'].split('/')[-1]
+        results_dir = os.path.join(f"{results_dir}{self.config['k']}/seed{self.eval_env.unwrapped.config['seed']}")
+        os.makedirs(results_dir, exist_ok=True)
+        
+        # Initialise infos for recommendations
+        agg_rec = {
+            "total_steps":self.total_steps,
+            "k":self.k,
+            "threshold": self.threshold if fuzzyMode < 2 else (self.config.get("fuzzyThreshold") if fuzzyMode == 2 else None),
+            "RL_model_name": self.model_name,
+            "experiment": self.all_results_filename,
+            "rec":{}
+        }
+        
+        # For each learner, make the recommendation
+        for learner_idx, learner in enumerate(self.eval_callback.eval_env.unwrapped.dataset.learners):
+            if fuzzyMode < 2:
+                rec = self.recommend(learner, self.eval_env.unwrapped.dataset.learners_wants[learner_idx], self.eval_env.unwrapped.dataset.learners_avoids[learner_idx])
+            elif fuzzyMode == 2:
+                rec = self.recommend(learner, self.eval_env.unwrapped.dataset.learners_wants[learner_idx,:,0], self.eval_env.unwrapped.dataset.learners_avoids[learner_idx,:,0])
+            
+            # Register the recommendation at the correct learner index
+            agg_rec["rec"][self.eval_env.unwrapped.dataset.learners_index[learner_idx]] = rec
+
+        # Get file name, and store results
+        all_name = os.path.join(results_dir, self.all_results_filename.strip(".txt")+".json")
+        with open(all_name, "w", encoding="utf-8") as file:
+            json.dump(agg_rec, file, indent=4)
+        
+        print(f"[INFO] Recommendation saved to: {all_name}")
+        
+    # USED TO PERFORM RECOMMENDATIONS
     def recommend(self, learner_vec, want, avoid, forbidden=None):
         env = self.eval_env.unwrapped
 
-        print(f"want = {want}")
-        print(f"avoid = {avoid}")
+        #print(f"want = {want}")
+        #print(f"avoid = {avoid}")
 
         #env.set_extra_invalid_actions(forbidden)
         #obs, _ = env.reset(options={"learner": learner_vec})
         obs, _ = env.reset(options={"learner": learner_vec, "want": want, "avoid": avoid})
-
+        
+        # Retrieve the jobs goal index (avoid putting all skills vector, would be too heavy to store that)
+        jobs_goal = np.where(env._build_goal_jobs_W1_hard(return_mask=True))[0]
+        jobs_goal = [self.dataset.jobs_index[int(j)] for j in jobs_goal]
+        
+        # Initialise
         seq = []
         seq_readable = []
         done = False
         nb_jobs = 0
 
+        # Make recommendation
         while not done:
             mask = env.get_action_mask()
             action, _ = self.model.predict(obs, action_masks=mask, deterministic=True)
@@ -320,5 +362,5 @@ class Reinforce:
             "seq_ids": seq,
             "seq_course_codes": seq_readable,
             "nb_applicable_jobs": nb_jobs,
-            "jobs_goal": env.jobs_goal
+            "jobs_goal": jobs_goal
         }
